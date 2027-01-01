@@ -65,17 +65,17 @@ run("node", ["dist/server/src/setup.js"]);
 
 // Keeps the server running: after a crash it starts again, as a server would be
 // kept in real use. Not when it cannot start at all, or falls over every time.
-let child, stopping = false;
+let child, stopping = false, started = false;
 const crashes = [];
 function serve() {
-  const began = Date.now();
-  child = spawn("node", ["dist/server/src/main.js"], { stdio: "inherit" });
+  child = spawn("node", ["dist/server/src/main.js"], { stdio: ["inherit", "inherit", "inherit", "ipc"] });
+  child.on("message", (message) => { started ||= message === "started"; });
   child.on("exit", (code) => {
     if (stopping || code === 0) process.exit(code ?? 0);
     const now = Date.now();
     crashes.push(now);
     const recent = crashes.filter((at) => now - at < 60_000).length;
-    if (now - began < 5000 && crashes.length === 1) fail("The server could not start. The reason is above.");
+    if (!started) fail("The server could not start. The reason is above.");
     if (recent >= 5) fail("The server stopped five times within a minute, so it is not started again. The reason is above.");
     console.error("The server stopped by itself. Starting it again.");
     setTimeout(serve, 1000);

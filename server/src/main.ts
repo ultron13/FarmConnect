@@ -14,6 +14,8 @@ for (const event of ["uncaughtException", "unhandledRejection"] as const) {
 
 const running = await start(readConfig(process.env), fileURLToPath(new URL("../../client", import.meta.url)));
 console.log(`FarmConnect demo: ${running.url}  (pretend payments, invented people)`);
+// Whoever keeps it running may start it again from now on.
+process.send?.("started");
 
 let stopping = false;
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
