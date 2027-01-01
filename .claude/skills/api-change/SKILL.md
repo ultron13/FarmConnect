@@ -7,12 +7,12 @@ description: "Design, add or change a FarmConnect API endpoint, permission, busi
 
 The endpoints in `README.md` are a sketch. Several take a role, price, approver or card from the caller; do not build them as written.
 
-Keep three jobs apart, whatever the framework: the **route** checks permission and shape, the **service** holds the rules, the **repository** holds every query.
+Keep three jobs apart, whatever the framework: the **route** checks permission and shape, the **service** holds the rules, the **repository** holds every query. In the mock these are `server/src/routes.ts`, `server/src/orders.ts` and `server/src/store.ts`; smaller queries still sit in the services.
 
 ## Steps
 
 1. Write the request and response types first. An unknown field is an error, not ignored.
-2. State who may call it and how it is limited to what is theirs. A route without that fails a test which walks all routes.
+2. State who may call it and how it is limited to what is theirs. `@Access` on the route says it. One without it is closed to everybody, and a test walks all routes.
 3. Take the user and organisation from the session. An organisation in the address is *checked* against membership.
 4. Work out prices, fees, points and limits on the server. Show the buyer the total that will be charged, and refuse if it has changed since.
 5. Write the change, its audit entry and any message to be sent in one transaction. The entry for a *refusal* is written outside it, or it disappears with what was refused.

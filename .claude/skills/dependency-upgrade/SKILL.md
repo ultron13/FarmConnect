@@ -5,7 +5,7 @@ description: "Add, upgrade or audit npm packages, the Node version, container im
 
 # Dependencies
 
-There are no npm packages yet. The first package file begins with a supported Node version, a lockfile, and an audit that runs on every pull request.
+Packages are pinned exactly in `package.json`, and CI runs `npm ci` and the audit.
 
 ## Upgrading
 

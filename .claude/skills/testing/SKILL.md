@@ -5,7 +5,9 @@ description: "Choose, write, run or debug FarmConnect tests: unit, database, API
 
 # Testing
 
-Today the only suite is the one for the skills: `node --test scripts/check-skills.test.mjs`. The product uses Vitest and Playwright. Add each command here when it works.
+`npm test` runs Vitest, `npm run test:browser` runs Playwright after `npm run build`, and `node --test scripts/check-skills.test.mjs` covers the skills. `docs/mock.md` has the setting they need.
+
+`tests/helpers.ts` opens a market with its own database. Nothing waits in it by itself: `market.work()` does the waiting work, and `market.skip(hours)` moves the clock. After each journey test, `mustAddUp` compares the ledger with the provider and the stock with its movements.
 
 | Level | Is for |
 | --- | --- |
@@ -21,6 +23,7 @@ Behaviour changes and their tests go in the same commit.
 - Know the answer first: work out the cents by hand, and do not copy them from the output.
 - Wait for a condition, never for a fixed time. Give the code its clock, so that a deadline can be tested without waiting.
 - Create your own data with unique names. Use invented people, never real ones or copies of production.
+- After writing the tests, break the rule in the code and see one fail. Forty such breaks found five gaps in the first suite.
 - Coverage shows what was never run. It does not show that anything is right.
 
 ## Cases that always need a test

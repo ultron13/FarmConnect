@@ -7,6 +7,8 @@ description: "Design, build or change FarmConnect screens: pages, forms, checkou
 
 Design for a cheap Android phone, a cracked screen in the sun, prepaid data and a signal that comes and goes. A laptop will manage.
 
+Sentences live in `client/src/words.ts`, and `client/src/ask.ts` turns every failure into one.
+
 ## What must stay true
 
 - **Hiding a button is not access control.** The server refuses, and the page explains.

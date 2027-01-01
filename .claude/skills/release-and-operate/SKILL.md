@@ -5,11 +5,11 @@ description: "Work on FarmConnect builds, containers, GitHub Actions, hosting, e
 
 # Shipping and operating
 
-Nothing is deployed yet. Begin with one application, one managed database and one file store. Several regions, clusters and separate services wait until something measured asks for them.
+Nothing is deployed, and the mock must not be: it refuses production, and answers only on the computer it runs on. Begin with one application, one managed database and one file store. Several regions, clusters and separate services wait until something measured asks for them.
 
 ## Building
 
-- One command starts everything on a clean machine, with invented data. Write it down here when it exists.
+- One command starts everything on a clean machine, with invented data: `npm run demo`.
 - CI runs the same commands as people do. A gate only CI can run is one nobody can reproduce.
 - Pin actions to a commit hash, with the version in a comment, and images to a version.
 - Images run as an ordinary user and hold no secrets or build tools.

@@ -1,6 +1,6 @@
 # 🌾 FarmConnect SA – Enterprise Farmers Marketplace
 
-> **Nothing described here is built yet.** This page is the vision. A ✅ means wanted in the first release, not done. Market sizes, results and targets are unverified, and the legal and technical details contain known mistakes.
+> **This page is the vision, and not what exists.** So far there is only a [private mock of one journey](docs/mock.md), with invented people and pretend payments. A ✅ means wanted in the first release, not done. Market sizes, results and targets are unverified, and the legal and technical details contain known mistakes.
 >
 > The rules in [CLAUDE.md](CLAUDE.md) take priority wherever the two disagree. [Known faults](.claude/skills/release-audit/findings.md) are listed separately. Do not rely on this page for legal, tax or grant questions.
 

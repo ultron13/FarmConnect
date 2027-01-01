@@ -9,7 +9,7 @@ One checkout makes one order with a **part for each seller**. Each part lives it
 
 ## States of a part
 
-Agreed for the mock. Change this table in the same commit as the code.
+Agreed for the mock. The code is `server/src/states.ts`, and `server/src/parts.ts` makes a change with its stock, money and notices. Change this table in the same commit.
 
 | State | Goes on when | If that never happens |
 | --- | --- | --- |

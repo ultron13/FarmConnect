@@ -7,6 +7,8 @@ description: "Design or change anything in FarmConnect that moves or counts mone
 
 A farmer plans a season around what this says they are owed. It has to be right to the cent, and explainable.
 
+The code: `server/src/payments.ts`, `server/src/ledger.ts` with the meaning of each account, and `server/src/provider.ts` for what lies outside.
+
 ## What must stay true
 
 - **Whole cents, never floating point.** Round once, by a written rule. Parts are made so that they add up to the whole: the last cent goes somewhere on purpose.

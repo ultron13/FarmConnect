@@ -1,0 +1,16 @@
+# The demo's database. It listens only on this computer.
+name: farmconnect-demo
+services:
+  database:
+    image: postgres:17
+    environment:
+      POSTGRES_PASSWORD: ${DATABASE_PASSWORD:?run npm run demo, which writes .env}
+    ports: ["127.0.0.1:${DATABASE_PORT:-5433}:5432"]
+    volumes: [data:/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, postgres]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+volumes:
+  data:

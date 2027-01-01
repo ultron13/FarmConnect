@@ -3,8 +3,8 @@
 FarmConnect SA is a planned online marketplace where South African farmers and
 home producers sell food to households, businesses and institutions.
 
-> **Status: design only.** There is no application code yet. `README.md` describes
-> the vision. Its ✅ marks mean "wanted in the first release", not "built".
+> **Status: a private mock of one journey.** `docs/mock.md` says how to start it,
+> what is real in it and what is pretend. `README.md` describes the vision. Its ✅ marks mean "wanted in the first release", not "built".
 
 Where `README.md` and the rules below disagree, the rules win, and the README
 is what needs correcting.
@@ -65,10 +65,16 @@ before starting, and update it in the same commit when a change makes it wrong.
 
 | Command | Does |
 | --- | --- |
+| `npm run demo` | Starts the mock on this computer |
+| `npm run typecheck` | Checks the types |
+| `npm test` | Rules, journeys and safety, on a real PostgreSQL |
+| `npm run build` | Builds the mock into a folder that is not committed |
+| `npm run test:browser` | The journeys in Chrome, after a build |
 | `node scripts/check-skills.mjs` | Checks every skill and this file |
 | `node --test scripts/check-skills.test.mjs` | Tests the checker itself |
 
-Both need only Node 22 or later, and run on every pull request with 22 and 24.
+The mock needs Node 24, and its tests `TEST_DATABASE_ADMIN_URL`; see `docs/mock.md`.
+The last two need only Node 22 or later. Everything runs in CI.
 
 ## Decided for the mock
 

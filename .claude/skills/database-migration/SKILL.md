@@ -5,7 +5,7 @@ description: "Design, write or review a FarmConnect database table, constraint, 
 
 # Changing the schema
 
-The database is PostgreSQL. The table list in `README.md` is a starting point: it has no order lines, sub-orders, ledger, payouts, refunds, consents or audit log, and those come first.
+The database is PostgreSQL. Steps are in `server/migrations/`, listed in `server/src/migrate.ts`. The table list in `README.md` is only a wish.
 
 ## Every table
 
@@ -22,6 +22,8 @@ The database is PostgreSQL. The table list in `README.md` is a starting point: i
 - A job or payment message has no signed-in person. It finds its record through one narrow function, then works as that record's owner. Never give it a role that sees everything.
 - With a pool of connections, set who is asking inside the transaction (`SET LOCAL`), or it leaks to the next person.
 - Test with the application's own filters removed.
+
+The functions that see past a policy belong to a role nobody signs in as. Each checks for itself who asks, and answers as little as it can.
 
 ## Append-only
 
