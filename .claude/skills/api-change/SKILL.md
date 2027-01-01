@@ -15,7 +15,7 @@ Keep three jobs apart, whatever the framework: the **route** checks permission a
 2. State who may call it and how it is limited to what is theirs. A route without that fails a test which walks all routes.
 3. Take the user and organisation from the session. An organisation in the address is *checked* against membership.
 4. Work out prices, fees, points and limits on the server. Show the buyer the total that will be charged, and refuse if it has changed since.
-5. Write the change, its audit entry and any message to be sent in one transaction.
+5. Write the change, its audit entry and any message to be sent in one transaction. The entry for a *refusal* is written outside it, or it disappears with what was refused.
 6. Return a type made for the answer, never a database row: a new column must not appear in public by itself.
 7. Test the success, the refused role, somebody else's record, and the same request twice.
 

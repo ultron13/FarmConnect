@@ -18,19 +18,20 @@ Breaking one of these is a fault, not a matter of style.
    after a check.
 2. **Money is whole cents, in an append-only ledger that balances.** A mistake is
    corrected with a new entry, never by editing an old one.
-3. **A payment counts only when the provider confirms it.** Check the signature,
-   then the amount, currency and status with the provider.
+3. **An online payment counts only when the provider confirms it.** Check the
+   signature, then the amount, currency and status with the provider.
 4. **Anything that moves money or stock can be repeated safely.** The same request
    or message twice has the effect of once.
-5. **Every order ends.** Each unfinished state has a deadline and something that
-   acts on it.
+5. **Every order ends.** Each unfinished state has a last deadline, and something
+   that ends it even if nobody acts.
 6. **One customer or organisation never reaches another's data.** The database
    enforces it, not only the application.
-7. **A home address is private.** Before payment, show a suburb and a rounded
-   distance, and nothing that narrows it down.
+7. **A home address is private.** Show a suburb and a rounded distance, and
+   nothing that narrows it down. Only a buyer who has paid, and whom the seller
+   has accepted, sees the address, close to the time of collection.
 8. **Card numbers never reach our servers.** Use the provider's page or token.
-9. **FarmConnect holds no customer money of its own accord.** Wallets, escrow and
-   credit wait for legal advice.
+9. **FarmConnect holds no customer money.** Wallets, escrow and credit wait for
+   legal advice.
 10. **No claim without evidence.** Nothing is marked done until it is built and
     tested, and no figure is published without its source.
 
@@ -67,7 +68,7 @@ before starting, and update it in the same commit when a change makes it wrong.
 | `node scripts/check-skills.mjs` | Checks every skill and this file |
 | `node --test scripts/check-skills.test.mjs` | Tests the checker itself |
 
-Both need only Node 22 or later, and run on every pull request.
+Both need only Node 22 or later, and run on every pull request with 22 and 24.
 
 ## Not decided yet
 
@@ -77,8 +78,14 @@ Do not present these as settled. Each needs the owner's answer.
   proposed.
 - **Stack:** TypeScript, Node 24, NestJS as one application, PostgreSQL and an
   installable React web app are proposed.
+- **Cash:** no cash in the first release is proposed. `order-lifecycle` has what it
+  would need.
+- **No-shows and undecided disputes:** `order-lifecycle` has a proposal.
 - **Payment provider:** it must be registered in South Africa and able to split
   a payment between sellers.
+
+Known faults, and what became of them, are listed in
+`.claude/skills/release-audit/findings.md`.
 
 The owner decides money, legal terms, what is merged and what is released.
 

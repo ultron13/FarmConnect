@@ -18,7 +18,7 @@ Give each an honest status:
 Do not raise a severity to be noticed. If an area is sound, say so and how you know.
 
 ```
-### FC-012  <what goes wrong, in one sentence>
+### FC-034  <what goes wrong, in one sentence>
 Severity / Status / Effort (S under a day, M up to a week, L more)
 Where:     path:line, at the audited commit
 What happens:  the trigger, and what the person sees
@@ -28,7 +28,7 @@ Fix:       the smallest change that removes the cause
 Test:      the test that fails today and would pass after the fix
 ```
 
-One cause is one finding, however many places it shows up in. A finding keeps its number for good. FC-001 to FC-011 were used by the design review of 1 January 2027; new ones carry on from the highest.
+One cause is one finding, however many places it shows up in. A finding keeps its number for good. [The list](findings.md) has those so far; new ones carry on from the highest.
 
 ## The report
 

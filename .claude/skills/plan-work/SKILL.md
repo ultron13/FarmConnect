@@ -12,7 +12,7 @@ description: "Plan FarmConnect work as the product manager: cut scope, write or 
 - **Every story has its other side.** The buyer who does not arrive, the crate that is short, the farmer without signal.
 - **Acceptance criteria are tests.** A number, a refusal, a race with exactly one winner. If it cannot fail, it is not one.
 - **Rank** by the order in `improvement-loop`. Wrong money comes before every feature built on it.
-- **Mark something done only when it is on `main` and tested.** "Planned", "in progress" and "done" are different words; a ✅ means done.
+- **Mark something done only when it is on `main` and tested.** "Planned", "in progress" and "done" are different words. The ✅ in `README.md` means only "wanted"; do not use that mark anywhere else.
 - **Say what we will not build yet**, why, and what would change that.
 
 ## Waiting on purpose
@@ -20,6 +20,8 @@ description: "Plan FarmConnect work as the product manager: cut scope, write or 
 Each needs an answer from outside before it is planned in detail:
 
 - Wallet, escrow, credit and loans: legal advice and a registered partner
+- Cash at pickup: the owner's yes, and its own path in `order-lifecycle`
+- Casual couriers: a way to check them; see `marketplace-trust`
 - Government tenders: the law is being rewritten; see `sa-compliance`
 - Cold-chain and hospital supply: a logistics partner and food-safety audits
 - Forecasting, price suggestions and photo grading: real sales data

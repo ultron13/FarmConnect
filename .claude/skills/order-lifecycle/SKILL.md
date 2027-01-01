@@ -15,17 +15,26 @@ Proposed. Change this table in the same commit as the code.
 | --- | --- | --- |
 | Awaiting payment | The provider confirms payment | Expires, and the stock goes back |
 | Paid | The seller accepts | Cancelled and refunded; the seller is reminded first |
-| Accepted | The seller marks it ready | The buyer is told and may cancel for a refund |
-| Ready | Collected or delivered, with proof | The no-show rule applies |
+| Accepted | The seller marks it ready | The buyer is told and may cancel. At a last deadline it is cancelled and refunded by itself |
+| Ready | Collected or delivered, with proof | The no-show rule below |
 | Fulfilled | The time to report a problem passes | Completes by itself |
-| Disputed | Somebody decides | Goes to a senior person |
+| Disputed | Somebody decides | Goes to a senior person. At a last deadline the default decision applies by itself |
 | Completed, Cancelled, Expired | These are ends | |
 
-Payment and refund are recorded beside the state, not as states. "Cancelled" does not mean that the refund has arrived, and the page says which.
+Payment and refund are recorded beside the state, not as states. "Cancelled" does not mean that the refund has arrived, and the page says which. A refund that fails has a deadline of its own.
+
+**No-show and default decision**, proposed until the owner agrees and an attorney has looked:
+
+- The seller is not there, or has nothing to give: cancelled, with a full refund.
+- The buyer does not come, after a reminder: completed, and the seller is paid, because the food was kept for them.
+- Each says that the other was missing: disputed.
+- A dispute nobody decides in time: the buyer is refunded, unless there is proof of the handover.
+
+**Cash**, if the owner allows it, has another beginning: Reserved, Accepted, Ready, then Fulfilled when both confirm the handover and the amount. Nothing waits for a provider, each step has a deadline, and it is for public pickup points only.
 
 ## What must stay true
 
-- **Every unfinished state has a deadline**, stored with the order, and a job that looks for those that passed. The lengths are the owner's to decide.
+- **Every unfinished state has a last deadline that ends it**, stored with the order, and a job that looks for those that passed. Telling somebody is not an ending. The lengths are the owner's to decide.
 - **Only listed changes are possible**, in one place in the code. It checks who asks and what the state is *now*, in the same statement that changes it.
 - **Two at once:** exactly one wins. Cancel against accept, expire against paid, collected against refunded.
 - **Doing it again is not an error.** Cancelling a cancelled order answers with the order as it is.

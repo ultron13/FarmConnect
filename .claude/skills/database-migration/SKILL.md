@@ -18,7 +18,8 @@ PostgreSQL is proposed. The table list in `README.md` is a starting point: it ha
 
 - What belongs to an organisation has `organization_id NOT NULL`, with `ENABLE` **and** `FORCE ROW LEVEL SECURITY`, and a policy with both `USING` and `WITH CHECK`. Without the second, one can write rows into another.
 - What belongs to a person is limited in the same way. An order has two sides: decide what the buyer sees and what each seller sees. One seller never sees another's part.
-- The application signs in as a role that owns no tables, or the policies do not apply to it. Another role migrates.
+- The application signs in as a role that owns no tables and is neither a superuser nor `BYPASSRLS`: policies never hold those two back, and an owner could switch them off. Another role migrates.
+- A job or payment message has no signed-in person. It finds its record through one narrow function, then works as that record's owner. Never give it a role that sees everything.
 - With a pool of connections, set who is asking inside the transaction (`SET LOCAL`), or it leaks to the next person.
 - Test with the application's own filters removed.
 

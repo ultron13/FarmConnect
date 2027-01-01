@@ -18,10 +18,12 @@ A farmer plans a season around what this says they are owed. It has to be right 
 ## A payment message
 
 1. Check the signature on the exact bytes received, and refuse an old one.
-2. Save it under the provider's own id. Seen before: answer success and do nothing more.
+2. Save it as *received*, known by the payment **and** the event: "pending" and "paid" are two messages about one payment. Then answer the provider.
 3. Find our payment, and compare amount, currency and order. A mismatch is held and somebody is told.
 4. Ask the provider for the status. The buyer's browser returning to a "success" page proves nothing.
-5. Write the ledger lines and the order's change in one transaction.
+5. Write the ledger lines, the order's change and *finished* on the message in one transaction. The database allows the lines for one event only once.
+
+**Skip a repeated message only if it is finished.** One that was received and then interrupted is worked on again, by the repeat or by a job that looks for such messages.
 
 Messages arrive late, twice, out of order, or never. So also ask about payments that have been waiting, and never move a paid one backwards.
 
@@ -32,12 +34,12 @@ Messages arrive late, twice, out of order, or never. So also ask about payments 
 - **Sold by weight:** the crate weighs less than ordered. Say beforehand how the difference is charged or returned, and never charge more than was agreed.
 - **Several sellers in one order:** each part is fulfilled, refunded and paid by itself, and delivery and discounts are shared by a written rule.
 - **Refund:** never more than was paid, in total, and it says who bears the commission and fee. After a payout, the seller owes it: agree the rule with sellers beforehand.
-- **Cash at pickup:** we never had that money. Record the sale and the commission owed.
+- **Cash at pickup:** not before the owner agrees to it. It has its own way through `order-lifecycle`. We never have that money: record the sale and the commission owed.
 - **A changed bank account:** see `security-review` before paying anything into it.
 
 ## VAT
 
-Decide it for each line, from the product and the seller, not as one rate on the total. Sellers who are not registered charge none, much fresh food is zero-rated, and our commission is a separate supply of our own. `sa-compliance` has the sources; an accountant confirms the rules before the first invoice.
+Decide it for each line, from the product and the seller, not as one rate on the total. Sellers who are not registered charge none, much unprocessed food is zero-rated, and our commission is a separate supply of our own. `sa-compliance` has the sources; an accountant confirms the rules before the first invoice.
 
 ## Every day
 

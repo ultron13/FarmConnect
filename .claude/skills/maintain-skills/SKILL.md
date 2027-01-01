@@ -25,11 +25,13 @@ Never name a file or command that does not exist yet.
 
 - A folder with a SKILL.md file whose front matter has `name`, the same as the folder, and `description`, on one line in double quotes.
 - The description decides whether it is ever read. Say what it covers and *when to use it*, in the words someone would use to ask.
-- Keep it under 70 lines: what must stay true, the steps, the traps. Give the reason for a rule. Longer material goes in a page beside it, with a link.
+- Keep it under 70 lines: what must stay true, the steps, the traps. Give the reason for a rule. Longer material goes in a page beside it, under 150 lines, with a link.
 - List it in the table in `CLAUDE.md`.
 
 ## Check
 
-Run `node scripts/check-skills.mjs`. It fails for a malformed skill, a repository path that does not exist, a broken link between pages, or a skill missing from `CLAUDE.md`. It cannot tell whether the advice is *right*: reread the skill as someone who has never seen this repository.
+Run `node scripts/check-skills.mjs`. It fails for a malformed skill, a path in backticks, link or npm script that does not exist, a skill name that is *nearly* right, a page nothing links to, or a skill missing from `CLAUDE.md`.
+
+**It does not see** a path written without backticks or as a pattern, a skill name that is quite wrong, other commands, dead web links, or whether the advice is *right*. Reread the skill as someone who has never seen this repository.
 
 If you change the checker, run `node --test scripts/check-skills.test.mjs` and add a case that must be refused.

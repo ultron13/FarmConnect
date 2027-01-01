@@ -28,6 +28,9 @@ Behaviour changes and their tests go in the same commit.
 - Two buyers race for the last item, really at the same time: one wins and the other is not charged
 - The same checkout, payment message, refund and payout arrive twice
 - A payment message comes late, out of order, with a bad signature, or for the wrong amount
+- The system stops after saving a payment message and before finishing it, and the message comes again
+- Nobody acts on an order in any state, and the clock moves on: every one reaches an end
+- A buyer pays and cancels before the seller accepts: no address was shown
 - The provider does not answer, and its success arrives after the order has expired
 - A split of an amount that does not divide evenly still adds up to the whole
 - One buyer, seller and organisation asks for another's record

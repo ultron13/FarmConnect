@@ -22,7 +22,7 @@ Follow one rand from the buyer to the farmer's bank: price, VAT, commission, pay
 
 ## 3. Does every order end properly?
 
-- Draw the states **from the code**. For each: what moves it on, what if that never comes, and can two people move it at once?
+- Draw the states **from the code**. For each: what moves it on, what ends it if nobody acts, and can two people move it at once?
 - Let two buyers race for the last item. Exactly one may win, and the other is not charged.
 - Stop the application, database and provider connection in turn, at each step of a checkout.
 - What happens to an order nobody accepts, collects or confirms?
@@ -31,7 +31,7 @@ Follow one rand from the buyer to the farmer's bank: price, VAT, commission, pay
 
 Use `sa-compliance`. Check its sources again if their date has passed.
 
-- Can a forbidden or unchecked product be listed, edited into being one, or sold after a certificate expires?
+- Can a forbidden or unchecked product be listed, edited into being one, or sold without the certificate it needs?
 - Can a batch be traced from farm to buyer, and every buyer told of a recall?
 - What personal information is kept, why, for how long, and does deleting it work?
 - Is VAT decided by product and seller, and marketing sent only to those who agreed?
@@ -67,3 +67,5 @@ Do not claim a capacity you did not measure.
 - **Waiting for another company's server while holding a database connection.**
 - **Something that grows without a limit.**
 - **A law, rate or body from another country.**
+- **A deadline that only tells somebody**, and ends nothing.
+- **A message marked as seen before its work is done.**

@@ -11,7 +11,7 @@ description: "Work as FarmConnect's SecOps: security events, alerts, audit trail
 
 - A refusal is an event as much as a change: a failed sign-in, a throttled caller, a bad payment signature, a refused approval.
 - Record who, what, when and the result. Never the password, code, card, ID number or full address.
-- Audit entries are append-only, and are kept even when the request itself is rolled back.
+- Audit entries are append-only. A change's entry is in the same transaction as the change. A refusal's entry has its own, so that it stays when the request is undone.
 - What can be repeated at will is counted over a stretch of time, or whoever is refused fills the database.
 - An event nobody is told about is not detection. Each alert says what to do.
 

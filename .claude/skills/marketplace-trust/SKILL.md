@@ -11,7 +11,7 @@ Somebody will knock on a stranger's door, or feed their children from a stranger
 
 - Ask for more as the risk grows: a phone number to begin, then identity, bank account in the same name, and food certificates for what needs one. Say why at each step.
 - A badge says exactly what was checked and when: "Identity checked, March 2027", not "Trusted". It ends when the check does.
-- A tier's limits are enforced by the server, for the person and not for each account.
+- A tier's limits are enforced by the server, for the person and not for each account. A phone number is not a person, so identity is checked before the first payout, and one identity has one seller account.
 - Somebody without a smartphone, a printed bill or a formal address needs another way through. Do not shut out the people this is for.
 
 ## Listings
@@ -25,13 +25,19 @@ Somebody will knock on a stranger's door, or feed their children from a stranger
 
 - A private seller's listing shows a suburb, never a pin, street, house number or photo that gives it away.
 - Suggest a public pickup point first, and make it as easy as the home.
-- After payment the address goes to that buyer only, and disappears from view when the order is finished.
+- The address goes to that buyer only, after payment and after the seller has accepted, close to the time of collection. It disappears from view when the order ends.
 - Messages go through the platform, so that phone numbers stay private. Blocking and reporting are one press away.
 - Buying and selling is for adults. Photos of children are not accepted.
 
+## Couriers
+
+- Whoever learns where people live is checked first, however short the distance: identity, then a person's approval.
+- Staff give out the work at first. An open list shows a suburb and never an address.
+- A courier sees only the stops of the job in hand, and only until it is done.
+
 ## Reviews
 
-- Only for a completed order, once, by each side. Neither sees the other's until both have written or time is up.
+- Only for an order that was accepted and has ended, once, by each side. Show how often a seller cancels: those orders get no review. Neither sees the other's until both have written or time is up.
 - Do not delete a bad review because it is bad. Remove abuse and personal details, and say that something was removed.
 - Look for friends and second accounts reviewing each other; see `security-operations`.
 
