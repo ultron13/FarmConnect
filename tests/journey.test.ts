@@ -33,13 +33,13 @@ async function readyOrder(quantity = 1) {
 describe("the whole journey", () => {
   test("list, order, pay, accept, collect with a code, and the money adds up", async () => {
     const product = await crate(nomsa, { priceCents: 8000, available: 3 });
-    expect((await market.stranger().get("/api/products")).body).toContainEqual(product);
+    expect((await market.stranger().get("/api/products")).body.items).toContainEqual(product);
 
     const made = await order(thandi, [product, 2]);
     expect(made).toMatchObject({ totalCents: 16000, payment: "none" });
     expect(await stockOf(product.id)).toMatchObject({ available: 1 });
     // Not the farmer's business until it is paid.
-    expect((await nomsa.get("/api/parts")).body.map((part: any) => part.id)).not.toContain(only(made).id);
+    expect((await nomsa.get("/api/parts")).body.items.map((part: any) => part.id)).not.toContain(only(made).id);
 
     await pay(thandi, made.id);
     await market.work();
@@ -48,7 +48,7 @@ describe("the whole journey", () => {
     await nomsa.post(`/api/parts/${id}/accept`);
     const { code } = only(await again(thandi, made.id));
     expect(code).toMatch(/^\d{6}$/);
-    const seen = (await nomsa.get("/api/parts")).body.find((part: any) => part.id === id);
+    const seen = (await nomsa.get("/api/parts")).body.items.find((part: any) => part.id === id);
     expect(seen).toMatchObject({ state: "accepted", commissionCents: 1600, number: made.number });
     expect(seen.code).toBeUndefined();
 
@@ -64,7 +64,7 @@ describe("the whole journey", () => {
       "settled held 16000", "settled seller_owed -14400", "settled commission -1600",
       "payout_sent seller_owed 14400", "payout_sent provider -14400",
     ]);
-    expect((await nomsa.get("/api/my/payouts")).body[0]).toMatchObject({ amountCents: 14400, state: "sent", orderNumber: made.number });
+    expect((await nomsa.get("/api/my/payouts")).body.items[0]).toMatchObject({ amountCents: 14400, state: "sent", orderNumber: made.number });
     expect(await keysOf(thandi)).toEqual(expect.arrayContaining(["seller_accepted.buyer", "seller_ready.buyer"]));
   });
 
@@ -287,7 +287,7 @@ describe("collecting and disputes", () => {
     const { made, part, code, product } = await readyOrder();
     await nomsa.post(`/api/parts/${part.id}/collect`, { code });
     await thandi.post(`/api/parts/${part.id}/report`, { reason: "Half of it was rotten" });
-    expect((await staff.get("/api/disputes")).body.find((one: any) => one.id === part.id)).toMatchObject({ actions: ["decide"] });
+    expect((await staff.get("/api/disputes")).body.items.find((one: any) => one.id === part.id)).toMatchObject({ actions: ["decide"] });
     const decision = { outcome, reason: "The photos show it" };
     expect((await staff.post(`/api/disputes/${part.id}/decide`, decision)).status).toBe(204);
     expect((await staff.post(`/api/disputes/${part.id}/decide`, decision)).status).toBe(204);
@@ -299,8 +299,9 @@ describe("collecting and disputes", () => {
 });
 
 describe("the provider does not answer", () => {
-  test("a refund is tried again, sent once, and reported when it is stuck", async () => {
+  test("a refund is tried again and again, staff can see it and hurry it, and it is sent once", async () => {
     const [first, second] = [await paid(market, thandi, [await crate(nomsa), 1]), await paid(market, thandi, [await crate(nomsa), 1])];
+    const late = async () => (await staff.get("/api/problems")).body.filter((one: any) => one.kind === "refund_late");
     market.running.provider.down = true;
     try {
       await thandi.post(`/api/parts/${only(first).id}/cancel`);
@@ -312,12 +313,33 @@ describe("the provider does not answer", () => {
 
       await thandi.post(`/api/parts/${only(second).id}/cancel`);
       market.running.provider.down = true;
-      for (let i = 0; i < 6; i++) await market.skip(1);
-      expect(only(await again(thandi, second.id)).refund).toBe("stuck");
+      await market.work();
+      for (const hours of [1, 2, 4]) await market.skip(hours);
+      expect(only(await again(thandi, second.id)).refund).toBe("requested");
+      await market.skip(8);
+      expect(only(await again(thandi, second.id)).refund).toBe("late");
     } finally {
       market.running.provider.down = false;
     }
-    expect((await staff.get("/api/money")).body.needsAttention).toContain("refunds_stuck");
+    const [problem] = await late();
+    expect(problem).toMatchObject({ orderNumber: second.number, cents: 8000, actions: ["try_again"] });
+    expect((await staff.post(`/api/problems/${problem.id}`, { action: "try_again", reason: "They are back" })).status).toBe(204);
+    await market.work();
+    expect(only(await again(thandi, second.id)).refund).toBe("sent");
+    expect(await late()).toEqual([]);
+  });
+
+  test("nobody hurries it: a late refund is still sent by itself", async () => {
+    const made = await paid(market, thandi, [await crate(nomsa), 1]);
+    market.running.provider.down = true;
+    try {
+      await thandi.post(`/api/parts/${only(made).id}/cancel`);
+      for (let i = 0; i < 9; i++) await market.skip(24);
+    } finally {
+      market.running.provider.down = false;
+    }
+    await market.skip(24);
+    expect(only(await again(thandi, made.id)).refund).toBe("sent");
   });
 
   test("a refund or payout that went through, but whose answer was lost, is not sent twice", async () => {
@@ -346,7 +368,7 @@ describe("the provider does not answer", () => {
     await market.work();
     market.running.provider.down = false;
     expect(only(await again(thandi, made.id)).state).toBe("awaiting_payment");
-    await market.work();
+    await market.skip(0.05);
     expect(only(await again(thandi, made.id)).state).toBe("paid");
   });
 

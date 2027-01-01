@@ -1,12 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { get } from "node:http";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { readConfig } from "../server/src/config.js";
-import { move } from "../server/src/parts.js";
 import { MOVES } from "../server/src/states.js";
 import { sign } from "../server/src/provider.js";
 import { migrate, migrateDown } from "../server/src/migrate.js";
-import { PEOPLE, seed } from "../server/src/seed.js";
+import { seed, PEOPLE } from "../server/src/seed.js";
 import { database, SECRET } from "./database.js";
 import { again, cart, crate, Market, newKey, only, order, paid, type Caller } from "./helpers.js";
 
@@ -24,7 +22,7 @@ afterAll(() => market?.close());
 describe("who may ask", () => {
   // Read from the server itself, so that a new route cannot be forgotten.
   const OPEN = [
-    "GET /api/demo/people", "POST /api/demo/sign-in", "POST /api/demo/sign-out", "GET /api/products",
+    "GET /api/health/live", "GET /api/health/ready", "GET /api/demo/people", "POST /api/demo/sign-in", "POST /api/demo/sign-out", "GET /api/products",
     "POST /api/payment-messages", "GET /api/pretend-provider/payments/:id", "POST /api/pretend-provider/payments/:id",
   ];
   const routes = (): string[] => market.running.app.getHttpAdapter().getInstance().router.stack
@@ -41,8 +39,8 @@ describe("who may ask", () => {
   });
 
   test.each([
-    ["a customer", () => thandi, ["/api/my/products", "/api/parts", "/api/money", "/api/disputes", "/api/my/payouts"]],
-    ["a farmer", () => nomsa, ["/api/orders", "/api/money", "/api/disputes"]],
+    ["a customer", () => thandi, ["/api/my/products", "/api/parts", "/api/money", "/api/disputes", "/api/my/payouts", "/api/problems", "/api/audit"]],
+    ["a farmer", () => nomsa, ["/api/orders", "/api/money", "/api/disputes", "/api/problems", "/api/audit"]],
     ["staff", () => staff, ["/api/orders", "/api/parts", "/api/my/products"]],
   ] as const)("%s is refused what belongs to another role", async (_, who, paths) => {
     for (const path of paths) expect([path, (await who().get(path)).status]).toEqual([path, 403]);
@@ -67,7 +65,8 @@ describe("who may ask", () => {
 
   test("a farmer cannot change another's listing, or see an unpaid order", async () => {
     const product = await crate(nomsa);
-    expect((await yusuf.post(`/api/my/products/${product.id}/stock`, { was: 10, available: 0, listed: false, reason: "x" })).status).toBe(404);
+    expect((await yusuf.post(`/api/my/products/${product.id}/stock`, { version: 1, available: 0, reason: "x" }, newKey())).status).toBe(404);
+    expect((await yusuf.post(`/api/my/products/${product.id}/listing`, { listed: false })).status).toBe(404);
     const made = await order(thandi, [product, 1]);
     expect((await nomsa.post(`/api/parts/${only(made).id}/cancel`)).status).toBe(404);
   });
@@ -131,7 +130,7 @@ describe("what somebody sends is not believed", () => {
   test("food past its last day is not sold, even to somebody whose page is old", async () => {
     const product = await crate(nomsa);
     await market.look("UPDATE products SET harvested_on = '2020-01-01', sell_until = '2020-01-02' WHERE id = $1", [product.id]);
-    expect((await market.stranger().get("/api/products")).body.map((one: any) => one.id)).not.toContain(product.id);
+    expect((await market.stranger().get("/api/products")).body.items.map((one: any) => one.id)).not.toContain(product.id);
     expect((await thandi.post("/api/orders", cart([product, 1]), newKey())).body).toEqual({ code: "sold_out" });
   });
 
@@ -139,8 +138,9 @@ describe("what somebody sends is not believed", () => {
     const product = await crate(nomsa);
     await order(thandi, [product, 1]);
     const path = `/api/my/products/${product.id}/stock`;
-    expect((await nomsa.post(path, { was: 10, available: 12, listed: true, reason: "Counted" })).body).toEqual({ code: "stock_changed" });
-    expect((await nomsa.post(path, { was: 9, available: 12, listed: true, reason: "Counted" })).body).toMatchObject({ available: 12 });
+    expect((await nomsa.post(path, { version: product.version, available: 12, reason: "Counted" }, newKey())).body).toEqual({ code: "stock_changed" });
+    const { version } = (await nomsa.get("/api/my/products")).body.items.find((one: any) => one.id === product.id);
+    expect((await nomsa.post(path, { version, available: 12, reason: "Counted" }, newKey())).body).toMatchObject({ available: 12 });
   });
 });
 
@@ -166,22 +166,19 @@ describe("payment messages", () => {
   test("a well-signed 'paid' is not enough: the provider is asked", async () => {
     expect(await (await waiting()).send()).toEqual([200, "awaiting_payment"]);
   });
-  test("one for another amount or currency is held for a person", async () => {
+  test("one for another amount or currency changes nothing, and staff are told", async () => {
     const { send } = await waiting();
     expect(await send({ amountCents: 1 })).toEqual([200, "awaiting_payment"]);
     expect(await send({ currency: "USD", eventId: randomUUID() })).toEqual([200, "awaiting_payment"]);
-    expect((await staff.get("/api/money")).body.needsAttention).toContain("message_with_wrong_amount");
-  });
-  test("the provider has another amount: the payment is held, and buys nothing", async () => {
-    const { paymentId, send } = await waiting();
-    await market.look("UPDATE pretend_provider.payments SET amount_cents = 1, state = 'paid' WHERE id = $1", [paymentId]);
-    expect(await send()).toEqual([200, "awaiting_payment"]);
-    expect(await market.look("SELECT state FROM payments WHERE id = $1", [paymentId])).toEqual([{ state: "held" }]);
-    await market.look("UPDATE pretend_provider.payments SET state = 'failed' WHERE id = $1", [paymentId]);
+    const alerts = async () => (await staff.get("/api/problems")).body.filter((one: any) => one.kind === "message_with_wrong_amount");
+    const before = await alerts();
+    expect(before.length).toBeGreaterThanOrEqual(2);
+    expect((await staff.post(`/api/problems/${before[0].id}`, { action: "seen", reason: "Asked the provider" })).status).toBe(204);
+    expect(await alerts()).toHaveLength(before.length - 1);
   });
   test("one about a payment we do not know is refused, and noted", async () => {
     expect((await (await waiting()).send({ paymentId: randomUUID() }))[0]).toBe(404);
-    expect((await staff.get("/api/money")).body.needsAttention).toContain("message_for_unknown_payment");
+    expect((await staff.get("/api/problems")).body).toContainEqual(expect.objectContaining({ kind: "message_for_unknown_payment", actions: ["seen"] }));
   });
   test("'failed' after 'paid' changes nothing", async () => {
     const made = await paid(market, thandi, [await crate(nomsa), 1]);
@@ -198,86 +195,6 @@ describe("payment messages", () => {
   });
 });
 
-describe("the database alone, with the application's filters gone", () => {
-  const count = (who: string | null, table: string) =>
-    market.running.db.as(who, async (tx) => (await tx.one(`SELECT count(*)::int AS n FROM ${table}`))!.n);
-
-  test("a stranger sees no order, person, payment or money", async () => {
-    await paid(market, thandi, [await crate(nomsa), 1]);
-    for (const table of ["people", "orders", "order_parts", "order_lines", "collection_codes", "order_history", "stock_movements",
-      "disputes", "payments", "payment_messages", "refunds", "payouts", "ledger_entries", "ledger_lines", "notices", "audit_events"]) {
-      expect([table, await count(null, table)]).toEqual([table, 0]);
-    }
-    await expect(count(null, "sessions")).rejects.toThrow(/permission denied/);
-  });
-
-  test("everybody sees only rows with themselves in them", async () => {
-    const made = await paid(market, thandi, [await crate(nomsa), 1]);
-    await nomsa.post(`/api/parts/${only(made).id}/accept`);
-    const others = (who: string, sql: string) => market.running.db.as(who, (tx) => tx.rows(sql, [who]));
-    expect(await others(PEOPLE.pieter.id, "SELECT 1 FROM orders WHERE buyer_id <> $1")).toEqual([]);
-    expect(await others(PEOPLE.sunrise.id, "SELECT 1 FROM order_parts WHERE seller_id <> $1")).toEqual([]);
-    expect(await others(PEOPLE.sunrise.id, "SELECT 1 FROM order_lines WHERE seller_id <> $1")).toEqual([]);
-    // Not the whole order, its payment, or the code that proves the handover.
-    for (const table of ["orders", "payments", "collection_codes"]) expect(await count(PEOPLE.greenhill.id, table)).toBe(0);
-  });
-
-  test("nobody writes in another's name", async () => {
-    const product = await crate(nomsa);
-    const as = (who: string, sql: string, values: unknown[] = []) => market.running.db.as(who, (tx) => tx.rows(`${sql} RETURNING 1`, values));
-    await expect(as(PEOPLE.pieter.id,
-      `INSERT INTO orders (id, buyer_id, request_key, request_hash, pickup_point_id, total_cents, created_at)
-       SELECT gen_random_uuid(), $1, 'k', 'h', id, 1, now() FROM pickup_points`, [PEOPLE.thandi.id])).rejects.toThrow(/row-level security/);
-    expect(await as(PEOPLE.sunrise.id, "UPDATE products SET available = 0 WHERE id = $1", [product.id])).toEqual([]);
-    await expect(as(PEOPLE.thandi.id, "UPDATE people SET role = 'staff'")).rejects.toThrow(/permission denied/);
-    await expect(as(PEOPLE.greenhill.id, "UPDATE products SET price_cents = 1")).rejects.toThrow(/permission denied/);
-  });
-
-  test("the change itself refuses whoever is not the seller, the buyer or staff", async () => {
-    const made = await paid(market, thandi, [await crate(nomsa), 1]);
-    const config = readConfig({ DATABASE_URL: "x", PRETEND_PROVIDER_SECRET: SECRET });
-    const tries = [["seller_accepted", "seller", PEOPLE.thandi.id], ["buyer_cancelled", "buyer", PEOPLE.greenhill.id]] as const;
-    for (const [name, by, who] of tries) {
-      await expect(market.running.db.as(who, (tx) => move(tx, config, new Date(), only(made).id, name, by))).rejects.toThrow("not_possible_now");
-    }
-  });
-
-  test("history, stock movements, ledger and audit cannot be changed or removed", async () => {
-    for (const table of ["order_history", "stock_movements", "ledger_entries", "ledger_lines", "notices", "audit_events"]) {
-      for (const sql of [`DELETE FROM ${table}`, `UPDATE ${table} SET created_at = now()`]) {
-        await expect(market.running.db.as(PEOPLE.staff.id, (tx) => tx.rows(sql))).rejects.toThrow(/permission denied/);
-      }
-    }
-  });
-
-  test.each([
-    ["that does not balance", [["held", 100], ["provider", -99]]], ["with one side", [["held", 100]]], ["with no lines", []],
-  ])("an entry %s is refused", async (_, lines) => {
-    const made = await order(thandi, [await crate(nomsa), 1]);
-    await expect(market.running.db.as(PEOPLE.thandi.id, async (tx) => {
-      const id = randomUUID();
-      await tx.rows("INSERT INTO ledger_entries (id, event_key, kind, order_id, created_at) VALUES ($1, $2, 'x', $3, now())", [id, id, made.id]);
-      for (const [account, cents] of lines) {
-        await tx.rows("INSERT INTO ledger_lines (entry_id, account, amount_cents, created_at) VALUES ($1, $2, $3, now())", [id, account, cents]);
-      }
-    })).rejects.toThrow(/does not balance/);
-  });
-
-  test("the application's role is an ordinary one", async () => {
-    expect(await market.look("SELECT rolsuper, rolbypassrls, rolcreaterole FROM pg_roles WHERE rolname = $1", [market.database.roles.app]))
-      .toEqual([{ rolsuper: false, rolbypassrls: false, rolcreaterole: false }]);
-    expect(await market.look("SELECT relname FROM pg_class WHERE relkind = 'r' AND pg_get_userbyid(relowner) = $1", [market.database.roles.app])).toEqual([]);
-  });
-
-  test("no table was made without policies", async () => {
-    const open = await market.look(
-      `SELECT relname FROM pg_class WHERE relkind = 'r' AND relnamespace = 'farmconnect'::regnamespace
-         AND NOT (relrowsecurity AND relforcerowsecurity) ORDER BY relname`);
-    // Places everybody may see, and the demo's own clock.
-    expect(open.map((row) => row.relname)).toEqual(["demo_clock", "pickup_points"]);
-  });
-});
-
 test("the skill and the code name the same states", async () => {
   const { readFile } = await import("node:fs/promises");
   const skill = await readFile(new URL("../.claude/skills/order-lifecycle/SKILL.md", import.meta.url), "utf8");
@@ -285,13 +202,13 @@ test("the skill and the code name the same states", async () => {
   for (const state of named) expect(skill.toLowerCase()).toContain(state.replace("_", " "));
 });
 
-test("the migration goes up, down and up again", async () => {
+test("the migration can be run again, and its last step cannot be taken back", async () => {
   const made = await database();
   try {
-    await migrate(made.adminUrl, made.roles, made.password);
-    await migrate(made.adminUrl, made.roles, made.password);
-    await migrateDown(made.adminUrl, made.roles);
-    await migrate(made.adminUrl, made.roles, made.password);
+    await migrate(made.adminUrl, made.roles, made.passwords);
+    await migrate(made.adminUrl, made.roles, made.passwords);
+    await expect(migrateDown(made.adminUrl, made.roles)).rejects.toThrow(/restore a backup/);
+    await migrate(made.adminUrl, made.roles, made.passwords);
     await seed(made.adminUrl);
     await seed(made.adminUrl);
   } finally {

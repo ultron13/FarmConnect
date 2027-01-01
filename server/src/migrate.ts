@@ -1,24 +1,27 @@
 import { readFileSync } from "node:fs";
 import pg from "pg";
 
-// One step for now. Add 002 beside it; never edit one that has been on main.
-const STEPS = ["001_first_journey"];
+// Add the next beside them. Never edit one that somebody may have run.
+export const STEPS = ["001_first_journey", "002_enterprise_rules"];
 
-export interface Roles { owner: string; functions: string; app: string }
+export interface Roles { owner: string; functions: string; app: string; worker: string }
+export interface Passwords { app: string; worker: string }
 export const rolesFor = (prefix: string): Roles =>
-  ({ owner: `${prefix}_owner`, functions: `${prefix}_functions`, app: `${prefix}_app` });
+  ({ owner: `${prefix}_owner`, functions: `${prefix}_functions`, app: `${prefix}_app`, worker: `${prefix}_worker` });
 
 const quoted = pg.escapeIdentifier;
 
 function sql(step: string, way: "up" | "down", roles: Roles): string {
   const path = new URL(`../migrations/${step}.${way}.sql`, sourceFolder());
-  return readFileSync(path, "utf8").replace(/\{\{(owner|functions|app)\}\}/g, (_, role: keyof Roles) => quoted(roles[role]));
+  return readFileSync(path, "utf8").replace(/\{\{(owner|functions|app|worker)(:text)?\}\}/g,
+    (_, role: keyof Roles, text?: string) => (text ? roles[role] : quoted(roles[role])));
 }
 // The same files whether this runs from server/src or from dist/server/src.
 const sourceFolder = (): string => import.meta.url.replace("/dist/server/src/", "/server/src/");
 
 /** Makes the roles if needed, and brings the database up to date. */
-export async function migrate(adminUrl: string, roles: Roles, appPassword: string): Promise<void> {
+export async function migrate(adminUrl: string, roles: Roles, passwords: Passwords, steps = STEPS): Promise<void> {
+  if (!Object.values(roles).every((name) => /^[a-z][a-z0-9_]*$/.test(name))) throw new Error("A role's name may hold only a to z, 0 to 9 and _.");
   const client = new pg.Client({ connectionString: adminUrl });
   await client.connect();
   try {
@@ -27,12 +30,14 @@ export async function migrate(adminUrl: string, roles: Roles, appPassword: strin
       const { rowCount } = await client.query("SELECT 1 FROM pg_roles WHERE rolname = $1", [role]);
       if (!rowCount) await client.query(`CREATE ROLE ${quoted(role)} NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE`);
     }
-    await client.query(`ALTER ROLE ${quoted(roles.app)} LOGIN PASSWORD ${pg.escapeLiteral(appPassword)}`);
+    for (const role of ["app", "worker"] as const) {
+      await client.query(`ALTER ROLE ${quoted(roles[role])} LOGIN PASSWORD ${pg.escapeLiteral(passwords[role])}`);
+    }
     const { rows: [database] } = await client.query("SELECT current_database() AS name");
     await client.query(`GRANT CREATE ON DATABASE ${quoted(database.name)} TO ${quoted(roles.owner)}`);
 
     await client.query("CREATE TABLE IF NOT EXISTS public.migrations (step text PRIMARY KEY, at timestamptz NOT NULL DEFAULT now())");
-    for (const step of STEPS) {
+    for (const step of steps) {
       await client.query("BEGIN");
       await client.query("LOCK TABLE public.migrations IN EXCLUSIVE MODE");
       const { rowCount } = await client.query("SELECT 1 FROM public.migrations WHERE step = $1", [step]);

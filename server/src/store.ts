@@ -1,5 +1,6 @@
 import type { Row, Tx } from "./db.js";
-import type { State } from "../../shared/api.js";
+import type { Page, State } from "../../shared/api.js";
+import { AppError } from "./errors.js";
 
 // Every query on products, orders and their parts.
 
@@ -15,12 +16,39 @@ export interface PartRow extends Row {
 const PRODUCT = `SELECT p.*, s.farm_name, s.suburb, s.vat_registered
   FROM products p JOIN sellers s ON s.person_id = p.seller_id`;
 
-/** What a stranger may see: for sale, in stock or not, and not past its date. */
-export const productsForSale = (tx: Tx, today: string) =>
-  tx.rows(`${PRODUCT} WHERE p.listed AND p.sell_until >= $1 ORDER BY p.created_at DESC, p.id LIMIT 100`, [today]);
+/** Where a list went on: after this moment and this id. */
+export interface Cursor { at: Date; id: string }
+const CURSOR = /^(\d{13})_([0-9a-f-]{36})$/;
 
-export const productsOf = (tx: Tx, sellerId: string) =>
-  tx.rows(`${PRODUCT} WHERE p.seller_id = $1 ORDER BY p.created_at DESC, p.id LIMIT 100`, [sellerId]);
+export function cursorOf(text: string | undefined): Cursor | null {
+  if (text === undefined) return null;
+  const [, at, id] = text.match(CURSOR) ?? [];
+  if (!at || !id) throw new AppError("not_understood", 400);
+  return { at: new Date(Number(at)), id };
+}
+
+const SIZE = 50;
+/** One page, in the order of `column` and id. `sql` ends in its conditions. */
+export async function page<T extends Row>(
+  tx: Tx, sql: string, values: unknown[], column: string, way: "first" | "last", after: Cursor | null,
+): Promise<Page<T>> {
+  const [beyond, order] = way === "first" ? [">", "ASC"] : ["<", "DESC"];
+  const [table, name] = column.split(".");
+  const n = values.length;
+  const rows = await tx.rows<T>(
+    `${sql} AND ($${n + 1}::timestamptz IS NULL OR (${column}, ${table}.id) ${beyond} ($${n + 1}, $${n + 2}::uuid))
+     ORDER BY ${column} ${order}, ${table}.id ${order} LIMIT ${SIZE + 1}`, [...values, after?.at ?? null, after?.id ?? null]);
+  const items = rows.slice(0, SIZE);
+  const last = items.at(-1);
+  return { items, next: rows.length > SIZE && last ? `${last[name!].getTime()}_${last.id}` : null };
+}
+
+/** What a stranger may see: for sale, in stock or not, and not past its date. */
+export const productsForSale = (tx: Tx, today: string, after: Cursor | null) =>
+  page(tx, `${PRODUCT} WHERE p.listed AND p.sell_until >= $1`, [today], "p.created_at", "last", after);
+
+export const productsOf = (tx: Tx, sellerId: string, after: Cursor | null) =>
+  page(tx, `${PRODUCT} WHERE p.seller_id = $1`, [sellerId], "p.created_at", "last", after);
 
 export const productsById = (tx: Tx, ids: string[]) =>
   tx.rows(`${PRODUCT} WHERE p.id = ANY($1)`, [ids]);
@@ -46,14 +74,18 @@ export async function around(tx: Tx, parts: PartRow[]) {
     lines: group(await tx.rows("SELECT * FROM order_lines WHERE part_id = ANY($1) ORDER BY name, id", ids)),
     history: group(await tx.rows("SELECT * FROM order_history WHERE part_id = ANY($1) ORDER BY id", ids)),
     codes: group(await tx.rows("SELECT * FROM collection_codes WHERE part_id = ANY($1)", ids)),
-    refunds: group(await tx.rows("SELECT part_id, state FROM refunds WHERE part_id = ANY($1)", ids)),
-    disputes: group(await tx.rows("SELECT * FROM disputes WHERE part_id = ANY($1)", ids)),
+    refunds: group(await tx.rows("SELECT part_id, state, tries FROM refunds WHERE part_id = ANY($1)", ids)),
+    disputes: group(await tx.rows(
+      "SELECT d.*, a.answer FROM disputes d LEFT JOIN dispute_answers a USING (part_id) WHERE part_id = ANY($1)", ids)),
   };
 }
 
 export const notify = (tx: Tx, personId: string, partId: string, key: string, at: Date) =>
   tx.rows("INSERT INTO notices (person_id, part_id, notice_key, created_at) VALUES ($1, $2, $3, $4)",
     [personId, partId, key, at]);
+
+/** Audit events that wait until staff say that they have looked. */
+export const ALERTS = ["message_for_unknown_payment", "message_with_wrong_amount"];
 
 export const audit = (tx: Tx, kind: string, detail: string, at: Date) =>
   tx.rows("INSERT INTO audit_events (person_id, kind, detail, created_at) VALUES ($1, $2, $3, $4)",

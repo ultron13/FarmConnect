@@ -1,21 +1,29 @@
 import { later, type Clock } from "./clock.js";
 import type { Config } from "./config.js";
 import type { Db } from "./db.js";
+import { log } from "./log.js";
 import { move } from "./parts.js";
 import type { Payments } from "./payments.js";
 import { atDeadline } from "./states.js";
 import { notify, partById } from "./store.js";
 
+const RECONCILE_HOURS = 24;
+/** While something is unexplained, farmers wait, so look again sooner. */
+const RECONCILE_AGAIN_HOURS = 1;
+const SLOWEST_RETRY_MINUTES = 60;
+
 /**
- * Does what waits: messages, late payments, deadlines, refunds and payouts.
- * Anything here may run twice or stop halfway.
+ * Does what waits: messages, late payments, deadlines, refunds, payouts and the
+ * daily comparison. Anything here may run twice or stop halfway.
  */
 export class Worker {
   private timer: NodeJS.Timeout | undefined;
   private running: Promise<void> | undefined;
+  /** When the waiting work was last read and gone through. */
+  lastRun: Date | null = null;
 
   constructor(
-    private readonly db: Db, private readonly clock: Clock,
+    private readonly jobs: Db, private readonly clock: Clock,
     private readonly config: Config, private readonly payments: Payments,
   ) {}
 
@@ -23,7 +31,7 @@ export class Worker {
     if (this.config.workSeconds === 0) return;
     this.timer = setInterval(() => {
       this.running ??= this.work()
-        .catch((error) => console.error("The waiting work could not be read:", error))
+        .catch((error) => log("error", "work_not_read", { error }))
         .finally(() => { this.running = undefined; });
     }, this.config.workSeconds * 1000);
   }
@@ -33,29 +41,53 @@ export class Worker {
     await this.running;
   }
 
+  /** False when nobody did the waiting work for a while: orders do not end. */
+  isWell(): boolean {
+    if (this.config.workSeconds === 0) return true;
+    return this.lastRun !== null && Date.now() - this.lastRun.getTime() < (this.config.workSeconds + 60) * 1000;
+  }
+
   /** Goes on until nothing is left that can be done now. */
   async work(): Promise<void> {
-    const failed = new Set<string>();
+    await this.reconcileIfDue();
     for (;;) {
-      const found = await this.db.as(null, (tx) => tx.rows("SELECT * FROM work_to_do($1)", [this.clock.now()]));
-      const todo = found.filter((item) => !failed.has(item.kind + item.id));
-      if (todo.length === 0) return;
+      const todo = await this.jobs.as(null, (tx) => tx.rows("SELECT * FROM work_to_do($1)", [this.clock.now()]));
+      if (todo.length === 0) break;
       for (const { kind, id, person_id } of todo) {
         try {
           await this.one(kind, id, person_id);
+          await this.jobs.as(null, (tx) => tx.rows("DELETE FROM work_retries WHERE kind = $1 AND id = $2", [kind, id]));
         } catch (error) {
-          // One that fails must not stop the others. It is tried again next time.
-          failed.add(kind + id);
-          console.error(`Work failed: ${kind} ${id}:`, error instanceof Error ? error.message : error);
+          await this.putOff(kind, id, error);
         }
       }
     }
+    this.lastRun = new Date();
+  }
+
+  /** One that fails goes to the back, and must not hold up the others. */
+  private async putOff(kind: string, id: string, error: unknown): Promise<void> {
+    const row = await this.jobs.as(null, (tx) => tx.one(
+      `INSERT INTO work_retries (kind, id, tries, next_at) VALUES ($1, $2, 1, $3)
+       ON CONFLICT (kind, id) DO UPDATE SET tries = work_retries.tries + 1,
+         next_at = $3 + make_interval(mins => least(power(2, least(work_retries.tries, 10))::int, $4) - 1)
+       RETURNING tries`, [kind, id, later(this.clock.now(), 1 / 60), SLOWEST_RETRY_MINUTES]));
+    log("warn", "work_failed", { kind, id, tries: row!.tries, error });
+  }
+
+  private async reconcileIfDue(): Promise<void> {
+    const last = await this.jobs.as(null, (tx) =>
+      tx.one("SELECT created_at, differences FROM reconciliations ORDER BY id DESC LIMIT 1"));
+    const hours = last?.differences.length ? RECONCILE_AGAIN_HOURS : RECONCILE_HOURS;
+    if (last && later(last.created_at, hours) > this.clock.now()) return;
+    await this.payments.reconcile().catch((error) => log("warn", "reconcile_failed", { error }));
   }
 
   private one(kind: string, id: string, personId: string): Promise<void> {
     switch (kind) {
       case "message": return this.payments.finishMessage(personId, id);
       case "payment": return this.payments.askAbout(personId, id);
+      case "held": return this.payments.endHoldByItself(personId, id);
       case "refund": return this.payments.sendRefund(personId, id);
       case "payout": return this.payments.sendPayout(personId, id);
       case "part": return this.deadline(personId, id);
@@ -63,8 +95,18 @@ export class Worker {
     }
   }
 
-  private deadline(buyerId: string, id: string): Promise<void> {
-    return this.db.as(buyerId, async (tx) => {
+  private async deadline(buyerId: string, id: string): Promise<void> {
+    const seen = await this.jobs.as(buyerId, (tx) => partById(tx, id));
+    if (seen?.state === "awaiting_payment" && seen.deadline_at) {
+      // Perhaps they paid and we were not told. Without an answer the order
+      // gets some extra time, and then it ends.
+      try {
+        await this.payments.settleBeforeDeadline(buyerId, seen.order_id);
+      } catch (error) {
+        if (later(seen.deadline_at, this.config.payGraceMinutes / 60) > this.clock.now()) throw error;
+      }
+    }
+    await this.jobs.as(buyerId, async (tx) => {
       const now = this.clock.now();
       const part = await partById(tx, id, true);
       if (!part?.deadline_at) return;
@@ -74,8 +116,10 @@ export class Worker {
       if (part.remind_at && part.remind_at <= now && (ready || part.deadline_at > now)) {
         await tx.rows("UPDATE order_parts SET remind_at = NULL, reminded_at = $2, deadline_at = $3 WHERE id = $1",
           [id, now, ready ? later(now, this.config.noShowHours) : part.deadline_at]);
-        if (part.state !== "paid") await notify(tx, part.buyer_id, id, `reminder_${part.state}.buyer`, now);
-        if (!ready) await notify(tx, part.seller_id, id, `reminder_${part.state}.seller`, now);
+        const tell = { paid: ["seller"], accepted: ["buyer", "seller"], ready: ["buyer"], disputed: ["seller"] }[part.state as string] ?? [];
+        for (const who of tell) {
+          await notify(tx, who === "buyer" ? part.buyer_id : part.seller_id, id, `reminder_${part.state}.${who}`, now);
+        }
         return;
       }
       if (part.deadline_at > now) return;

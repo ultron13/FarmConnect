@@ -1,24 +1,28 @@
 import {
-  Body, Controller, Get, Headers, HttpCode, Inject, Param, Post, Req, Res, type RawBodyRequest,
+  Body, Controller, Get, Headers, HttpCode, Inject, Param, Post, Query, Req, Res, type RawBodyRequest,
 } from "@nestjs/common";
 import type { Request, Response } from "express";
 import { z } from "zod";
-import type { Me, Person } from "../../shared/api.js";
-import { Access, Asking, CLOCK, COOKIE, hashOf, newToken, SESSION_HOURS, tokenOf } from "./access.js";
+import { PROBLEM_ACTIONS, type Health, type Me, type Person } from "../../shared/api.js";
+import { Access, Asking, CLOCK, CONFIG, COOKIE, hashOf, newToken, SESSION_HOURS, tokenOf } from "./access.js";
 import type { Clock } from "./clock.js";
 import type { Config } from "./config.js";
 import { Db } from "./db.js";
 import { AppError, notFound } from "./errors.js";
-import { Orders } from "./orders.js";
+import { log } from "./log.js";
+import { Orders, type Which } from "./orders.js";
 import { Payments } from "./payments.js";
 import { HOWS, PretendProvider, signatureIsRight } from "./provider.js";
+import { cursorOf } from "./store.js";
 import { Worker } from "./worker.js";
-
-export const CONFIG = Symbol("config");
 
 // An unknown field is an error: nobody may think that a price or role they
 // sent was taken.
-const words = (most: number) => z.string().trim().min(1).max(most);
+// Nothing invisible, and something to read: a letter or a number.
+const words = (most: number) => z.string().trim().min(1).max(most)
+  .regex(/^[^\p{Cc}\p{Cf}\p{Co}\p{Cn}]*$/u).regex(/[\p{L}\p{N}]/u);
+/** What a person tells us may have several lines. */
+const story = z.string().trim().min(1).max(500).regex(/^(?:[^\p{Cc}\p{Cf}\p{Co}\p{Cn}]|\n|\r)*$/u).regex(/[\p{L}\p{N}]/u);
 const day = z.iso.date();
 const Product = z.strictObject({
   name: words(80), category: z.enum(["vegetables", "fruit", "hen_eggs"]), unit: words(40),
@@ -26,7 +30,7 @@ const Product = z.strictObject({
   harvestedOn: day, sellUntil: day,
 });
 const Stock = z.strictObject({
-  was: z.int().min(0), available: z.int().min(0).max(100_000), listed: z.boolean(), reason: words(200),
+  version: z.int().min(1), available: z.int().min(0).max(100_000), reason: words(200),
 });
 const Items = z.array(z.strictObject({ productId: z.uuid(), quantity: z.int().min(1).max(1000) })).min(1).max(50);
 const NewOrder = z.strictObject({
@@ -34,7 +38,7 @@ const NewOrder = z.strictObject({
   expectedTotalCents: z.int().positive(),
 });
 const Message = z.object({
-  eventId: words(100), paymentId: z.uuid(), kind: z.enum(["paid", "failed"]),
+  eventId: words(100), paymentId: z.uuid(), kind: z.enum(["paid", "failed", "reversed"]),
   amountCents: z.int(), currency: z.string().max(10),
 });
 
@@ -43,6 +47,9 @@ const idOf = (text: string): string => {
   if (!id.success) throw notFound();
   return id.data;
 };
+const whichOf = (text: string | undefined): Which => z.enum(["open", "done"]).default("open").parse(text);
+const lineOf = (text: string | undefined): number | null =>
+  text === undefined ? null : z.coerce.number().int().positive().parse(text);
 const keyOf = (text: string | undefined): string => {
   const key = z.uuid().safeParse(text);
   if (!key.success) throw new AppError("key_missing", 400);
@@ -85,6 +92,19 @@ export class DemoRoutes {
     return { ...person, now: this.clock.now().toISOString() };
   }
 
+  /** The process answers. Says nothing about the rest. */
+  @Get("health/live") @Access("everybody")
+  live(): object { return {}; }
+
+  /** The database answers, and the waiting work is being done. 503 if not. */
+  @Get("health/ready") @Access("everybody")
+  async ready(@Res({ passthrough: true }) response: Response): Promise<Health> {
+    const database = await this.db.as(null, (tx) => tx.one("SELECT 1")).then(() => true, () => false);
+    const health = { database, jobs: this.worker.isWell() };
+    if (!health.database || !health.jobs) response.status(503);
+    return health;
+  }
+
   /** Lets the demo's time pass, and everything that was due happen. */
   @Post("demo/skip") @HttpCode(204) @Access("customer", "farmer", "staff")
   async skip(@Body() body: unknown): Promise<void> {
@@ -100,10 +120,10 @@ export class MarketRoutes {
   ) {}
 
   @Get("products") @Access("everybody")
-  products() { return this.orders.forSale(); }
+  products(@Query("after") after?: string) { return this.orders.forSale(cursorOf(after)); }
 
   @Get("my/products") @Access("farmer")
-  mine(@Asking() me: Person) { return this.orders.mine(me.id); }
+  mine(@Asking() me: Person, @Query("after") after?: string) { return this.orders.mine(me.id, cursorOf(after)); }
 
   @Post("my/products") @Access("farmer")
   list(@Asking() me: Person, @Headers("idempotency-key") key: string, @Body() body: unknown) {
@@ -111,8 +131,13 @@ export class MarketRoutes {
   }
 
   @Post("my/products/:id/stock") @HttpCode(200) @Access("farmer")
-  stock(@Asking() me: Person, @Param("id") id: string, @Body() body: unknown) {
-    return this.orders.correctStock(me.id, idOf(id), Stock.parse(body));
+  stock(@Asking() me: Person, @Param("id") id: string, @Headers("idempotency-key") key: string, @Body() body: unknown) {
+    return this.orders.correctStock(me.id, idOf(id), keyOf(key), Stock.parse(body));
+  }
+
+  @Post("my/products/:id/listing") @HttpCode(200) @Access("farmer")
+  listing(@Asking() me: Person, @Param("id") id: string, @Body() body: unknown) {
+    return this.orders.setListed(me.id, idOf(id), z.strictObject({ listed: z.boolean() }).parse(body).listed);
   }
 
   @Post("quote") @HttpCode(200) @Access("customer")
@@ -126,7 +151,9 @@ export class MarketRoutes {
   }
 
   @Get("orders") @Access("customer")
-  all(@Asking() me: Person) { return this.orders.orders(me.id); }
+  all(@Asking() me: Person, @Query("show") show?: string, @Query("after") after?: string) {
+    return this.orders.orders(me.id, whichOf(show), cursorOf(after));
+  }
 
   @Get("orders/:id") @Access("customer")
   order(@Asking() me: Person, @Param("id") id: string) { return this.orders.order(me.id, idOf(id)); }
@@ -135,7 +162,9 @@ export class MarketRoutes {
   pay(@Asking() me: Person, @Param("id") id: string) { return this.payments.start(me.id, idOf(id)); }
 
   @Get("parts") @Access("farmer")
-  parts(@Asking() me: Person) { return this.orders.partsForSeller(me.id); }
+  parts(@Asking() me: Person, @Query("show") show?: string, @Query("after") after?: string) {
+    return this.orders.partsForSeller(me.id, whichOf(show), cursorOf(after));
+  }
 
   @Post("parts/:id/accept") @HttpCode(204) @Access("farmer")
   async accept(@Asking() me: Person, @Param("id") id: string) { await this.orders.accept(me.id, idOf(id)); }
@@ -154,16 +183,23 @@ export class MarketRoutes {
 
   @Post("parts/:id/report") @HttpCode(204) @Access("customer")
   report(@Asking() me: Person, @Param("id") id: string, @Body() body: unknown) {
-    return this.orders.report(me.id, idOf(id), z.strictObject({ reason: words(500) }).parse(body).reason);
+    return this.orders.report(me.id, idOf(id), z.strictObject({ reason: story }).parse(body).reason);
+  }
+
+  @Post("parts/:id/answer") @HttpCode(204) @Access("farmer")
+  answer(@Asking() me: Person, @Param("id") id: string, @Body() body: unknown) {
+    return this.orders.answer(me.id, idOf(id), z.strictObject({ answer: story }).parse(body).answer);
   }
 
   @Get("disputes") @Access("staff")
-  disputes(@Asking() me: Person) { return this.orders.disputes(me.id); }
+  disputes(@Asking() me: Person, @Query("show") show?: string, @Query("after") after?: string) {
+    return this.orders.disputes(me.id, whichOf(show), cursorOf(after));
+  }
 
   @Post("disputes/:id/decide") @HttpCode(204) @Access("staff")
   decide(@Asking() me: Person, @Param("id") id: string, @Body() body: unknown) {
     const { outcome, reason } = z.strictObject({
-      outcome: z.enum(["refund_buyer", "pay_seller"]), reason: words(500),
+      outcome: z.enum(["refund_buyer", "pay_seller"]), reason: story,
     }).parse(body);
     return this.orders.decide(me.id, idOf(id), outcome, reason);
   }
@@ -171,8 +207,30 @@ export class MarketRoutes {
   @Get("money") @Access("staff")
   money(@Asking() me: Person) { return this.payments.check(me.id); }
 
+  /** Compares with the provider now, and not only once a day. */
+  @Post("money/check") @HttpCode(200) @Access("staff")
+  async checkNow(@Asking() me: Person) {
+    await this.payments.reconcile();
+    return this.payments.check(me.id);
+  }
+
+  @Get("money/entries") @Access("staff")
+  entries(@Asking() me: Person, @Query("after") after?: string) { return this.payments.entries(me.id, lineOf(after)); }
+
+  @Get("problems") @Access("staff")
+  problems(@Asking() me: Person) { return this.payments.problems(me.id); }
+
+  @Post("problems/:id") @HttpCode(204) @Access("staff")
+  settle(@Asking() me: Person, @Param("id") id: string, @Body() body: unknown) {
+    const { action, reason } = z.strictObject({ action: z.enum(PROBLEM_ACTIONS), reason: story }).parse(body);
+    return this.payments.settle(me.id, action === "seen" ? id : idOf(id), action, reason);
+  }
+
+  @Get("audit") @Access("staff")
+  audit(@Asking() me: Person, @Query("after") after?: string) { return this.orders.auditTrail(me.id, lineOf(after)); }
+
   @Get("my/payouts") @Access("farmer")
-  payouts(@Asking() me: Person) { return this.orders.payouts(me.id); }
+  payouts(@Asking() me: Person, @Query("after") after?: string) { return this.orders.payouts(me.id, cursorOf(after)); }
 
   @Get("notices") @Access("customer", "farmer", "staff")
   notices(@Asking() me: Person) { return this.orders.notices(me.id); }
@@ -196,7 +254,7 @@ export class ProviderRoutes {
     // Saved, so the provider may be answered. The worker finishes what fails here.
     if (this.config.workSeconds > 0) {
       void this.payments.finishMessage(owner, message.eventId).catch((error) =>
-        console.error("Payment message waits for the worker:", error instanceof Error ? error.message : error));
+        log("warn", "message_waits_for_jobs", { id: message.eventId, error }));
     }
     return {};
   }

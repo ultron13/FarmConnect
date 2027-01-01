@@ -21,7 +21,7 @@ export class Clock {
   }
   async skip(hours: number): Promise<void> {
     const row = await this.db.as(null, (tx) =>
-      tx.one("UPDATE demo_clock SET ahead_seconds = ahead_seconds + $1 RETURNING ahead_seconds", [hours * 3600]));
+      tx.one("UPDATE demo_clock SET ahead_seconds = ahead_seconds + $1 RETURNING ahead_seconds", [Math.round(hours * 3600)]));
     this.aheadSeconds = row!.ahead_seconds;
   }
 }

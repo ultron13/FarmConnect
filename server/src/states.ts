@@ -1,7 +1,7 @@
 import type { Action, State } from "../../shared/api.js";
 
-// The only changes an order part can make. Keep the table in the
-// order-lifecycle skill the same as this one.
+// The only changes an order part can make. The database has the same list, in
+// `part_moves`, and the order-lifecycle skill has it as a table.
 
 export type By = "buyer" | "seller" | "staff" | "system";
 export interface Move { from: readonly State[]; to: State; by: readonly By[] }
@@ -9,8 +9,9 @@ export interface Move { from: readonly State[]; to: State; by: readonly By[] }
 const moves = {
   payment_confirmed: { from: ["awaiting_payment"], to: "paid", by: ["system"] },
   not_paid_in_time: { from: ["awaiting_payment"], to: "expired", by: ["system"] },
+  // Free until the farmer accepts. After a payment there is a limit; see orders.ts.
   buyer_cancelled: { from: ["awaiting_payment", "paid"], to: "cancelled", by: ["buyer"] },
-  // Only once the farmer is late; see `mayCancel`.
+  // Only once the farmer is late.
   buyer_gave_up: { from: ["accepted"], to: "cancelled", by: ["buyer"] },
   seller_cancelled: { from: ["paid", "accepted", "ready"], to: "cancelled", by: ["seller"] },
   seller_accepted: { from: ["paid"], to: "accepted", by: ["seller"] },
@@ -43,17 +44,31 @@ export function atDeadline(state: State, handedOver: boolean): MoveName | null {
   }
 }
 
-/** What somebody can do now. `late`: the reminder has passed. */
-export function actionsFor(by: By, state: State, late: boolean): Action[] {
-  if (by === "buyer") {
-    if (state === "awaiting_payment" || state === "paid" || (state === "accepted" && late)) return ["cancel"];
-    if (state === "ready" || state === "fulfilled") return ["report"];
+export interface Facts {
+  state: State;
+  /** The reminder has passed. */
+  late: boolean;
+  handedOver: boolean;
+  /** The farmer has given their side of the dispute. */
+  answered: boolean;
+  /** The buyer may still cancel a paid order; see orders.ts. */
+  mayCancelPaid: boolean;
+}
+
+/** What somebody can do now. */
+export function actionsFor(by: By, { state, late, handedOver, answered, mayCancelPaid }: Facts): Action[] {
+  const when = (...all: [boolean, Action][]): Action[] => all.filter(([yes]) => yes).map(([, action]) => action);
+  switch (by) {
+    case "buyer": return when(
+      [state === "awaiting_payment" || (state === "paid" && mayCancelPaid) || (state === "accepted" && late), "cancel"],
+      [state === "ready" || state === "fulfilled", "report"]);
+    case "seller": return when(
+      [state === "paid", "accept"], [state === "accepted", "ready"],
+      // Also in a dispute: the right code proves that the buyer was there.
+      [state === "ready" || (state === "disputed" && !handedOver), "collect"],
+      [state === "disputed" && !answered, "answer"],
+      [state === "paid" || state === "accepted" || state === "ready", "cancel"]);
+    case "staff": return when([state === "disputed", "decide"]);
+    default: return [];
   }
-  if (by === "seller") {
-    if (state === "paid") return ["accept", "cancel"];
-    if (state === "accepted") return ["ready", "cancel"];
-    if (state === "ready") return ["collect", "cancel"];
-  }
-  if (by === "staff" && state === "disputed") return ["decide"];
-  return [];
 }

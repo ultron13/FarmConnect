@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type {
-  LineView, NoticeView, OrderView, PartView, PayoutView, ProductView, Quote, Role,
+  AuditView, LineView, NoticeView, OrderView, Page, PartView, PayoutView, ProductView, Quote, Role, Transfer,
 } from "../../shared/api.js";
 import { later, type Clock } from "./clock.js";
 import type { Config } from "./config.js";
@@ -8,10 +8,11 @@ import type { Db, Row, Tx } from "./db.js";
 import { AppError, notFound } from "./errors.js";
 import { commissionOf } from "./money.js";
 import { deadlines, move } from "./parts.js";
+import { LATE_TRIES } from "./payments.js";
 import { actionsFor, type By } from "./states.js";
 import {
-  addHistory, around, audit, numberOf, oneAtATime, partById, partsOfOrder, productsById,
-  productsForSale, productsOf, type PartRow,
+  addHistory, around, audit, numberOf, oneAtATime, page, partById, partsOfOrder, productsById,
+  productsForSale, productsOf, type Cursor, type PartRow,
 } from "./store.js";
 
 export interface NewProduct {
@@ -22,14 +23,28 @@ export interface Item { productId: string; quantity: number }
 export interface Checkout { items: Item[]; expectedTotalCents: number }
 
 const CODE_TRIES = 5;
-const CODE_WAIT_HOURS = 0.25;
+const CODE_WAIT = "15 minutes";
+
+// How long food of each kind may be on sale after the harvest. First guesses:
+// a grower knows better, and nothing in the law was looked up for them.
+const MOST_DAYS = { vegetables: 180, fruit: 180, hen_eggs: 42 } as const;
+// Not a check of what is in the crate. It stops an honest mistake.
+const NEEDS_A_CHECK = /\b(?:milk|melk|cheese|kaas|butter|biltong|droëwors|meat|vleis|beef|pork|lamb|chicken|hoender|fish|vis|sausage|boerewors|mushrooms?|sampioen\w*|honey|heuning|jam|konfyt|pickles?|atchar|juice|sap|bread|brood|rusks?|beskuit|cakes?|koek)\b/iu;
+
+/** Which of a long list: what still goes on, or what has ended. */
+export type Which = "open" | "done";
+
+const transfer = (row: Row): Transfer | "not_needed" =>
+  row.state === "requested" && row.tries >= LATE_TRIES ? "late" : row.state;
+const pageOf = async <A, B>(from: Page<A>, view: (items: A[]) => B[] | Promise<B[]>): Promise<Page<B>> =>
+  ({ items: await view(from.items), next: from.next });
 
 const hash = (value: unknown): string => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
 const productView = (row: Row): ProductView => ({
   id: row.id, name: row.name, unit: row.unit, priceCents: row.price_cents, available: row.available,
   harvestedOn: row.harvested_on, sellUntil: row.sell_until, farmName: row.farm_name, suburb: row.suburb,
-  listed: row.listed,
+  listed: row.listed, version: row.version,
 });
 
 /** Listings, orders and what people do with them. */
@@ -38,18 +53,21 @@ export class Orders {
 
   // Listings ------------------------------------------------------------------
 
-  async forSale(): Promise<ProductView[]> {
-    return (await this.db.as(null, (tx) => productsForSale(tx, this.clock.today()))).map(productView);
+  async forSale(after: Cursor | null): Promise<Page<ProductView>> {
+    return pageOf(await this.db.as(null, (tx) => productsForSale(tx, this.clock.today(), after)), (rows) => rows.map(productView));
   }
 
-  async mine(sellerId: string): Promise<ProductView[]> {
-    return (await this.db.as(sellerId, (tx) => productsOf(tx, sellerId))).map(productView);
+  async mine(sellerId: string, after: Cursor | null): Promise<Page<ProductView>> {
+    return pageOf(await this.db.as(sellerId, (tx) => productsOf(tx, sellerId, after)), (rows) => rows.map(productView));
   }
 
   async list(sellerId: string, key: string, product: NewProduct): Promise<ProductView> {
     const today = this.clock.today();
     if (product.harvestedOn > today) throw new AppError("harvest_in_future", 400);
     if (product.sellUntil < today) throw new AppError("sell_until_passed", 400);
+    const days = (Date.parse(product.sellUntil) - Date.parse(product.harvestedOn)) / 86_400_000;
+    if (days > MOST_DAYS[product.category]) throw new AppError("sell_until_too_late", 400);
+    if (NEEDS_A_CHECK.test(product.name)) throw new AppError("needs_a_check", 400);
     const now = this.clock.now();
     return this.db.as(sellerId, async (tx) => {
       await oneAtATime(tx, key);
@@ -72,20 +90,43 @@ export class Orders {
     });
   }
 
-  /** The farmer counted again: they sell at the gate as well. */
+  /**
+   * The farmer counted again: they sell at the gate as well. `version` is the
+   * one they saw, so a sale meanwhile is not overwritten, and the key makes the
+   * same request sent again do nothing.
+   */
   async correctStock(
-    sellerId: string, id: string, change: { was: number; available: number; listed: boolean; reason: string },
+    sellerId: string, id: string, key: string, change: { version: number; available: number; reason: string },
   ): Promise<ProductView> {
     return this.db.as(sellerId, async (tx) => {
-      const row = await tx.one("SELECT available FROM products WHERE id = $1 AND seller_id = $2 FOR UPDATE", [id, sellerId]);
+      await oneAtATime(tx, key);
+      const wanted = hash([id, change]);
+      const done = await tx.one("SELECT request_hash FROM done_requests WHERE person_id = $1 AND request_key = $2", [sellerId, key]);
+      if (done && done.request_hash !== wanted) throw new AppError("key_used_before", 409);
+      const row = await tx.one("SELECT available, version FROM products WHERE id = $1 AND seller_id = $2 FOR UPDATE", [id, sellerId]);
       if (!row) throw notFound();
-      if (row.available !== change.was && row.available !== change.available) throw new AppError("stock_changed", 409);
-      await tx.rows("UPDATE products SET available = $2, listed = $3 WHERE id = $1", [id, change.available, change.listed]);
-      if (row.available !== change.available) {
-        await tx.rows(
-          "INSERT INTO stock_movements (product_id, kind, quantity, reason, created_at) VALUES ($1, 'corrected', $2, $3, $4)",
-          [id, change.available - row.available, change.reason, this.clock.now()]);
+      if (!done) {
+        if (row.version !== change.version) throw new AppError("stock_changed", 409);
+        const now = this.clock.now();
+        if (row.available !== change.available) {
+          await tx.rows("UPDATE products SET available = $2 WHERE id = $1", [id, change.available]);
+          await tx.rows(
+            "INSERT INTO stock_movements (product_id, kind, quantity, reason, created_at) VALUES ($1, 'corrected', $2, $3, $4)",
+            [id, change.available - row.available, change.reason, now]);
+        }
+        await tx.rows("INSERT INTO done_requests (person_id, request_key, request_hash, created_at) VALUES ($1, $2, $3, $4)",
+          [sellerId, key, wanted, now]);
       }
+      return productView((await productsById(tx, [id]))[0]!);
+    });
+  }
+
+  /** On or off sale. Only when the farmer says so, never beside a new count. */
+  async setListed(sellerId: string, id: string, listed: boolean): Promise<ProductView> {
+    return this.db.as(sellerId, async (tx) => {
+      const row = await tx.one("SELECT listed FROM products WHERE id = $1 AND seller_id = $2 FOR UPDATE", [id, sellerId]);
+      if (!row) throw notFound();
+      if (row.listed !== listed) await tx.rows("UPDATE products SET listed = $2 WHERE id = $1", [id, listed]);
       return productView((await productsById(tx, [id]))[0]!);
     });
   }
@@ -157,9 +198,11 @@ export class Orders {
     return this.order(buyerId, orderId);
   }
 
-  async orders(buyerId: string): Promise<OrderView[]> {
-    return this.db.as(buyerId, async (tx) => this.orderViews(tx,
-      await tx.rows("SELECT * FROM orders WHERE buyer_id = $1 ORDER BY created_at DESC, id LIMIT 50", [buyerId])));
+  async orders(buyerId: string, which: Which, after: Cursor | null): Promise<Page<OrderView>> {
+    return this.db.as(buyerId, async (tx) => pageOf(await page(tx,
+      `SELECT o.* FROM orders o WHERE o.buyer_id = $1 AND $2 = EXISTS
+         (SELECT 1 FROM order_parts p WHERE p.order_id = o.id AND p.deadline_at IS NOT NULL)`,
+      [buyerId, which === "open"], "o.created_at", "last", after), (rows) => this.orderViews(tx, rows)));
   }
 
   async order(buyerId: string, id: string): Promise<OrderView> {
@@ -170,19 +213,24 @@ export class Orders {
     });
   }
 
-  /** The parts a farmer has to do with. Unpaid ones are not theirs yet. */
-  async partsForSeller(sellerId: string): Promise<PartView[]> {
-    return this.db.as(sellerId, async (tx) => this.partViews(tx, await tx.rows<PartRow>(
-      `SELECT * FROM order_parts WHERE seller_id = $1 AND state NOT IN ('awaiting_payment', 'expired')
-         AND NOT (state = 'cancelled' AND NOT EXISTS
-           (SELECT 1 FROM order_history h WHERE h.part_id = order_parts.id AND h.to_state = 'paid'))
-       ORDER BY created_at DESC, id LIMIT 100`, [sellerId]), "seller"));
+  /** The parts a farmer has to do with, most urgent first. Unpaid ones are not theirs yet. */
+  async partsForSeller(sellerId: string, which: Which, after: Cursor | null): Promise<Page<PartView>> {
+    return this.db.as(sellerId, async (tx) => pageOf(which === "open"
+      ? await page<PartRow>(tx,
+        "SELECT p.* FROM order_parts p WHERE p.seller_id = $1 AND p.deadline_at IS NOT NULL AND p.state <> 'awaiting_payment'",
+        [sellerId], "p.deadline_at", "first", after)
+      : await page<PartRow>(tx,
+        `SELECT p.* FROM order_parts p WHERE p.seller_id = $1 AND p.deadline_at IS NULL
+           AND EXISTS (SELECT 1 FROM order_history h WHERE h.part_id = p.id AND h.to_state = 'paid')`,
+        [sellerId], "p.created_at", "last", after), (rows) => this.partViews(tx, rows, "seller")));
   }
 
-  async disputes(staffId: string): Promise<PartView[]> {
-    return this.db.as(staffId, async (tx) => this.partViews(tx, await tx.rows<PartRow>(
-      "SELECT * FROM order_parts WHERE id IN (SELECT part_id FROM disputes) ORDER BY deadline_at NULLS LAST, id LIMIT 100"),
-    "staff"));
+  async disputes(staffId: string, which: Which, after: Cursor | null): Promise<Page<PartView>> {
+    const from = "SELECT p.* FROM order_parts p JOIN disputes d ON d.part_id = p.id WHERE";
+    return this.db.as(staffId, async (tx) => pageOf(which === "open"
+      ? await page<PartRow>(tx, `${from} d.outcome IS NULL`, [], "p.deadline_at", "first", after)
+      : await page<PartRow>(tx, `${from} d.outcome IS NOT NULL`, [], "p.created_at", "last", after),
+    (rows) => this.partViews(tx, rows, "staff")));
   }
 
   // What people do ------------------------------------------------------------
@@ -194,19 +242,33 @@ export class Orders {
         await move(tx, this.config, now, partId, "seller_cancelled", "seller");
         return;
       }
+      await oneAtATime(tx, "cancel");
       const part = await partById(tx, partId);
       if (!part) throw notFound();
       // Before the payment there is one amount for the whole order.
       const all = await partsOfOrder(tx, part.order_id, true);
       const mine = all.find((one) => one.id === partId)!;
+      const done = mine.state === "cancelled" && await tx.one(
+        "SELECT 1 FROM order_history WHERE part_id = $1 AND reason IN ('buyer_cancelled', 'buyer_gave_up')", [partId]);
+      if (done) return;
       if (mine.state === "awaiting_payment") {
         for (const one of all) await move(tx, this.config, now, one.id, "buyer_cancelled", "buyer");
       } else if (mine.state === "accepted" && isLate(mine, now)) {
         await move(tx, this.config, now, partId, "buyer_gave_up", "buyer");
       } else {
+        // FarmConnect pays the provider's fee for each of these, so not for ever.
+        if (mine.state === "paid" && !isLate(mine, now) && await this.cancelsLeft(tx, mine.order_id, now) === 0) {
+          throw new AppError("cancel_limit", 409);
+        }
         await move(tx, this.config, now, partId, "buyer_cancelled", "buyer");
       }
     });
+  }
+
+  /** How many paid orders this buyer may still cancel. Another part of one counts once. */
+  private async cancelsLeft(tx: Tx, orderId: string, now: Date): Promise<number> {
+    const row = await tx.one("SELECT my_cancelled_orders($1, $2) AS n", [later(now, -24 * this.config.cancelDays), orderId]);
+    return Math.max(0, this.config.cancelLimit - row!.n);
   }
 
   accept(sellerId: string, partId: string): Promise<unknown> {
@@ -217,28 +279,44 @@ export class Orders {
     return this.db.as(sellerId, (tx) => move(tx, this.config, this.clock.now(), partId, "seller_ready", "seller"));
   }
 
-  /** The buyer shows a code, and the farmer types it. */
+  /** The buyer shows a code, and the farmer types it. Also after a report: it proves that the buyer was there. */
   async collect(sellerId: string, partId: string, code: string): Promise<void> {
     const now = this.clock.now();
     // A wrong code is counted, so that transaction has to stay. Refuse after it.
     const refusal = await this.db.as(sellerId, async (tx): Promise<AppError | null> => {
       const part = await partById(tx, partId, true);
       if (!part || part.state === "awaiting_payment") throw notFound();
-      if (part.state === "ready") {
-        if (part.code_locked_until && part.code_locked_until > now) return new AppError("code_locked", 429);
-        const right = await tx.one("SELECT code_is_right($1, $2) AS ok", [partId, code]);
-        if (!right!.ok) {
-          const lock = part.code_tries + 1 >= CODE_TRIES;
-          await tx.rows("UPDATE order_parts SET code_tries = $2, code_locked_until = $3 WHERE id = $1",
-            [partId, lock ? 0 : part.code_tries + 1, lock ? later(now, CODE_WAIT_HOURS) : null]);
-          if (lock) await audit(tx, "code_locked", partId, now);
-          return new AppError(lock ? "code_locked" : "code_wrong", lock ? 429 : 409);
-        }
+      const { answer } = (await tx.one("SELECT try_code($1, $2, $3, $4, $5::interval) AS answer",
+        [partId, code, now, CODE_TRIES, CODE_WAIT]))!;
+      switch (answer) {
+        case "wrong": return new AppError("code_wrong", 409);
+        case "locked": return new AppError("code_locked", 429);
+        case "locks":
+          await audit(tx, "code_locked", partId, now);
+          return new AppError("code_locked", 429);
+        case "right":
+          if (part.state === "disputed") {
+            await addHistory(tx, partId, "disputed", "disputed", "seller", "handover_proved", now);
+            return null;
+          }
       }
-      await move(tx, this.config, now, partId, "collected", "seller");
+      if (part.state !== "disputed") await move(tx, this.config, now, partId, "collected", "seller");
       return null;
     });
     if (refusal) throw refusal;
+  }
+
+  /** The farmer's side of a dispute. Said once, and it stays as it was said. */
+  async answer(sellerId: string, partId: string, text: string): Promise<void> {
+    await this.db.as(sellerId, async (tx) => {
+      const part = await partById(tx, partId, true);
+      if (!part || part.state === "awaiting_payment") throw notFound();
+      const before = await tx.one("SELECT answer FROM dispute_answers WHERE part_id = $1", [partId]);
+      if (before?.answer === text) return;
+      if (before || part.state !== "disputed") throw new AppError("not_possible_now", 409);
+      await tx.rows("INSERT INTO dispute_answers (part_id, seller_id, answer, created_at) VALUES ($1, $2, $3, $4)",
+        [partId, sellerId, text, this.clock.now()]);
+    });
   }
 
   /** Something is wrong: the farmer was not there, or the food is not right. */
@@ -258,6 +336,7 @@ export class Orders {
       await tx.rows(
         "UPDATE disputes SET decided_by = $2, outcome = $3, decision_reason = $4, decided_at = $5 WHERE part_id = $1",
         [partId, staffId, outcome, reason, now]);
+      await audit(tx, `staff_${outcome}`, `${partId}: ${reason}`, now);
     });
   }
 
@@ -266,23 +345,43 @@ export class Orders {
   async notices(personId: string): Promise<NoticeView[]> {
     const rows = await this.db.as(personId, (tx) =>
       tx.rows(`SELECT n.*, p.order_id FROM notices n JOIN order_parts p ON p.id = n.part_id
-               WHERE n.person_id = $1 ORDER BY n.id DESC LIMIT 30`, [personId]));
+               WHERE n.person_id = $1 ORDER BY n.id DESC LIMIT 50`, [personId]));
     return rows.map((row) => ({ id: row.id, key: row.notice_key, orderNumber: numberOf(row.order_id), at: row.created_at.toISOString() }));
   }
 
-  async payouts(sellerId: string): Promise<PayoutView[]> {
-    const rows = await this.db.as(sellerId, (tx) =>
-      tx.rows("SELECT * FROM payouts WHERE seller_id = $1 ORDER BY created_at DESC, id LIMIT 100", [sellerId]));
-    return rows.map((row) => ({ id: row.id, orderNumber: numberOf(row.order_id), amountCents: row.amount_cents, state: row.state }));
+  async payouts(sellerId: string, after: Cursor | null): Promise<Page<PayoutView>> {
+    return pageOf(await this.db.as(sellerId, (tx) =>
+      page(tx, "SELECT o.* FROM payouts o WHERE o.seller_id = $1", [sellerId], "o.created_at", "last", after)),
+    (rows) => rows.map((row) => ({
+      id: row.id, orderNumber: numberOf(row.order_id), amountCents: row.amount_cents, state: transfer(row) as Transfer,
+    })));
+  }
+
+  /** Who did what: refusals, alerts, and everything staff decided. */
+  async auditTrail(staffId: string, after: number | null): Promise<Page<AuditView>> {
+    const size = 50;
+    const rows = await this.db.as(staffId, (tx) => tx.rows(
+      "SELECT * FROM audit_events WHERE $1::bigint IS NULL OR id < $1 ORDER BY id DESC LIMIT $2", [after, size + 1]));
+    return {
+      items: rows.slice(0, size).map((row) => ({
+        id: row.id, kind: row.kind, detail: row.detail, at: row.created_at.toISOString(), by: row.person_id,
+      })),
+      next: rows.length > size ? String(rows[size - 1]!.id) : null,
+    };
   }
 
   private async orderViews(tx: Tx, orders: Row[]): Promise<OrderView[]> {
     const ids = [orders.map((order) => order.id)];
     const parts = await tx.rows<PartRow>("SELECT * FROM order_parts WHERE order_id = ANY($1) ORDER BY id", ids);
-    const views = new Map((await this.partViews(tx, parts, "buyer")).map((view) => [view.id, view]));
     const payments = await tx.rows("SELECT * FROM payments WHERE order_id = ANY($1) ORDER BY created_at", ids);
-    const extra = await tx.rows("SELECT order_id, state FROM refunds WHERE order_id = ANY($1) AND part_id IS NULL", ids);
+    const extra = await tx.rows("SELECT order_id, state, tries FROM refunds WHERE order_id = ANY($1) AND part_id IS NULL", ids);
     const places = new Map((await tx.rows("SELECT * FROM pickup_points")).map((row) => [row.id, row]));
+    const now = this.clock.now();
+    const left = new Map<string, number>();
+    for (const id of new Set(parts.filter((part) => part.state === "paid").map((part) => part.order_id))) {
+      left.set(id, await this.cancelsLeft(tx, id, now));
+    }
+    const views = new Map((await this.partViews(tx, parts, "buyer", left)).map((view) => [view.id, view]));
     return orders.map((order) => {
       const own = payments.filter((payment) => payment.order_id === order.id);
       const last = own.find((payment) => payment.state === "paid") ?? own.at(-1);
@@ -290,34 +389,44 @@ export class Orders {
       return {
         id: order.id, number: numberOf(order.id), createdAt: order.created_at.toISOString(), totalCents: order.total_cents,
         pickupPoint: { name: place.name, address: place.address },
-        payment: last ? (last.state === "held" ? "waiting" : last.state) : "none",
-        extraRefund: extra.find((refund) => refund.order_id === order.id)?.state ?? null,
+        payment: last?.state ?? "none",
+        extraRefund: extra.filter((refund) => refund.order_id === order.id).map((row) => transfer(row) as Transfer)[0] ?? null,
+        cancelsLeft: left.get(order.id) ?? null,
         parts: parts.filter((part) => part.order_id === order.id).map((part) => views.get(part.id)!),
       };
     });
   }
 
-  private async partViews(tx: Tx, parts: PartRow[], by: By): Promise<PartView[]> {
+  private async partViews(tx: Tx, parts: PartRow[], by: By, cancelsLeft?: Map<string, number>): Promise<PartView[]> {
     const { farms, lines, history, codes, refunds, disputes } = await around(tx, parts);
     const now = this.clock.now();
     return parts.map((part) => {
       const dispute = disputes.get(part.id)?.[0];
       const code = codes.get(part.id)?.[0]?.code;
+      const showCode = part.handover_at === null && ["accepted", "ready", "disputed"].includes(part.state);
+      const refund = refunds.get(part.id)?.[0];
+      const late = isLate(part, now);
       return {
         id: part.id, number: numberOf(part.order_id), farmName: farms.get(part.seller_id)!, state: part.state,
         totalCents: part.total_cents,
         ...(by !== "buyer" && { commissionCents: part.commission_cents }),
-        ...(by === "buyer" && code && (part.state === "accepted" || part.state === "ready") && { code }),
+        ...(by === "buyer" && code && showCode && { code }),
         lines: (lines.get(part.id) ?? []).map((line): LineView => ({
           name: line.name, unit: line.unit, quantity: line.quantity, priceCents: line.price_cents,
           totalCents: line.total_cents, harvestedOn: line.harvested_on,
         })),
         deadlineAt: part.deadline_at?.toISOString() ?? null,
         handedOver: part.handover_at !== null,
-        refund: refunds.get(part.id)?.[0]?.state ?? null,
-        dispute: dispute ? { reason: dispute.reason, outcome: dispute.outcome, decisionReason: dispute.decision_reason } : null,
+        refund: refund ? transfer(refund) : null,
+        dispute: dispute ? {
+          reason: dispute.reason, answer: dispute.answer, urgent: part.state === "disputed" && late,
+          outcome: dispute.outcome, decisionReason: dispute.decision_reason,
+        } : null,
         history: (history.get(part.id) ?? []).map((row) => ({ to: row.to_state, reason: row.reason, at: row.created_at.toISOString() })),
-        actions: actionsFor(by, part.state, isLate(part, now)),
+        actions: actionsFor(by, {
+          state: part.state, late, handedOver: part.handover_at !== null, answered: Boolean(dispute?.answer),
+          mayCancelPaid: late || (cancelsLeft?.get(part.order_id) ?? 0) > 0,
+        }),
       };
     });
   }

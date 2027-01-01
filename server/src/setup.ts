@@ -4,10 +4,16 @@ import { seed } from "./seed.js";
 
 const adminUrl = process.env.DATABASE_ADMIN_URL;
 const appUrl = process.env.DATABASE_URL;
-if (!adminUrl || !appUrl) throw new Error("DATABASE_ADMIN_URL and DATABASE_URL are needed. See .env.example.");
+const workerUrl = process.env.WORKER_DATABASE_URL;
+if (!adminUrl || !appUrl || !workerUrl) {
+  throw new Error("DATABASE_ADMIN_URL, DATABASE_URL and WORKER_DATABASE_URL are needed. See .env.example.");
+}
 if (process.env.NODE_ENV === "production") throw new Error("This mock is not for production.");
-const { username, password } = new URL(appUrl);
-if (!username.endsWith("_app")) throw new Error("The user in DATABASE_URL must end in _app.");
-await migrate(adminUrl, rolesFor(username.slice(0, -4)), decodeURIComponent(password));
+const [app, worker] = [new URL(appUrl), new URL(workerUrl)];
+const prefix = app.username.replace(/_app$/, "");
+if (app.username !== `${prefix}_app` || worker.username !== `${prefix}_worker`) {
+  throw new Error("The users in DATABASE_URL and WORKER_DATABASE_URL must be the same name with _app and _worker.");
+}
+await migrate(adminUrl, rolesFor(prefix), { app: decodeURIComponent(app.password), worker: decodeURIComponent(worker.password) });
 await seed(adminUrl);
 console.log("Database ready");

@@ -3,22 +3,49 @@ import { Module } from "@nestjs/common";
 import { APP_FILTER, APP_GUARD, NestFactory } from "@nestjs/core";
 import type { NestExpressApplication } from "@nestjs/platform-express";
 import express, { type NextFunction, type Request, type Response } from "express";
+import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import type { AddressInfo } from "node:net";
-import { AccessGuard, CLOCK } from "./access.js";
+import { AccessGuard, CLOCK, CONFIG, type Asked } from "./access.js";
 import { Clock } from "./clock.js";
 import type { Config } from "./config.js";
-import { Db } from "./db.js";
+import { Db, databaseIsAway } from "./db.js";
 import { ErrorAnswers } from "./errors.js";
+import { log } from "./log.js";
 import { Orders } from "./orders.js";
 import { Payments } from "./payments.js";
 import { PretendProvider } from "./provider.js";
-import { CONFIG, DemoRoutes, MarketRoutes, ProviderRoutes } from "./routes.js";
+import { DemoRoutes, MarketRoutes, ProviderRoutes } from "./routes.js";
 import { Worker } from "./worker.js";
 
 export interface Running {
-  url: string; app: NestExpressApplication; db: Db; clock: Clock; worker: Worker;
+  url: string; app: NestExpressApplication; db: Db; jobs: Db; clock: Clock; worker: Worker;
   provider: PretendProvider; payments: Payments; orders: Orders; stop(): Promise<void>;
+}
+
+/** A number for each request, which the answer and every log line about it have. */
+const logged = (on: boolean) => (request: Request, response: Response, next: NextFunction): void => {
+  const began = performance.now();
+  request.id = randomUUID();
+  response.set("X-Request-Id", request.id);
+  if (on) {
+    response.on("finish", () => log("info", "request", {
+      request: request.id, method: request.method, path: request.path, status: response.statusCode,
+      ms: Math.round(performance.now() - began), person: (request as Asked).person?.id,
+    }));
+  }
+  next();
+};
+
+/** Waits for a database that is still starting, and not for ever. */
+async function whenDatabaseAnswers(work: () => Promise<void>): Promise<void> {
+  for (let tries = 1; ; tries++) {
+    try { return await work(); } catch (error) {
+      if (tries >= 15 || !databaseIsAway(error)) throw error;
+      log("warn", "waiting_for_database", { tries });
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+    }
+  }
 }
 
 /** Only this computer may ask, by its own name, and only from our own pages. */
@@ -42,12 +69,13 @@ function onlyFromHere(request: Request, response: Response, next: NextFunction):
 
 export async function start(config: Config, pages?: string): Promise<Running> {
   const db = new Db(config.databaseUrl);
+  const jobs = new Db(config.workerDatabaseUrl);
   const clock = new Clock(db);
-  await clock.load();
+  await whenDatabaseAnswers(() => clock.load());
   const provider = new PretendProvider(db, config.providerSecret);
-  const payments = new Payments(db, clock, config, provider);
+  const payments = new Payments(db, jobs, clock, config, provider);
   const orders = new Orders(db, clock, config);
-  const worker = new Worker(db, clock, config, payments);
+  const worker = new Worker(jobs, clock, config, payments);
 
   @Module({
     controllers: [DemoRoutes, MarketRoutes, ProviderRoutes],
@@ -62,6 +90,7 @@ export async function start(config: Config, pages?: string): Promise<Running> {
 
   const app = await NestFactory.create<NestExpressApplication>(AppModule, { rawBody: true, logger: ["error", "warn"] });
   app.disable("x-powered-by");
+  app.use(logged(config.logRequests));
   app.use(onlyFromHere);
   if (pages && existsSync(pages)) {
     const index = (request: Request, response: Response, next: NextFunction): void => {
@@ -76,7 +105,7 @@ export async function start(config: Config, pages?: string): Promise<Running> {
   provider.messagesUrl = `${url}/api/payment-messages`;
   worker.start();
   return {
-    url, app, db, clock, worker, provider, payments, orders,
-    async stop() { await worker.stop(); await app.close(); await db.close(); },
+    url, app, db, jobs, clock, worker, provider, payments, orders,
+    async stop() { await worker.stop(); await app.close(); await Promise.all([db.close(), jobs.close()]); },
   };
 }

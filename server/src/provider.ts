@@ -11,14 +11,16 @@ export interface PaymentProvider {
   /** The same key again changes nothing. */
   refund(key: string, amountCents: number): Promise<void>;
   payOut(key: string, amountCents: number): Promise<void>;
-  /** What the provider says it still holds for us. */
-  balanceCents(): Promise<number>;
+  /** The provider's own list of every movement, to compare with ours. */
+  movements(): Promise<Movement[]>;
 }
+/** In cents, after the fee. Minus: it left our account there. */
+export interface Movement { id: string; kind: "payment" | "reversal" | "refund" | "payout"; cents: number }
 export interface ProviderPayment {
-  state: "waiting" | "failed" | "paid"; amountCents: number; currency: string; feeCents: number;
+  state: "waiting" | "failed" | "paid" | "reversed"; amountCents: number; currency: string; feeCents: number;
 }
 export interface ProviderMessage {
-  eventId: string; paymentId: string; kind: "paid" | "failed"; amountCents: number; currency: string;
+  eventId: string; paymentId: string; kind: "paid" | "failed" | "reversed"; amountCents: number; currency: string;
 }
 
 const MAX_AGE_SECONDS = 300;
@@ -38,7 +40,7 @@ export function signatureIsRight(secret: string, body: Buffer, header: string | 
 }
 
 /** How the demo lets a payment go. */
-export const HOWS = ["pay", "pay_twice_told", "pay_not_told", "decline"] as const;
+export const HOWS = ["pay", "pay_twice_told", "pay_not_told", "pay_less", "decline", "take_back", "give_again"] as const;
 export type How = (typeof HOWS)[number];
 
 /**
@@ -82,11 +84,11 @@ export class PretendProvider implements PaymentProvider {
        VALUES ($1, $2, $3) ON CONFLICT (request_key) DO NOTHING`, [key, kind, amountCents]));
   }
 
-  async balanceCents(): Promise<number> {
-    const row = await this.ask<any>((tx) => tx.one(
-      `SELECT ((SELECT coalesce(sum(amount_cents - fee_cents), 0) FROM pretend_provider.payments WHERE state = 'paid')
-             - (SELECT coalesce(sum(amount_cents), 0) FROM pretend_provider.transfers))::bigint AS cents`));
-    return row.cents;
+  movements(): Promise<Movement[]> {
+    return this.ask((tx) => tx.rows(
+      `SELECT id::text, 'payment' AS kind, amount_cents - fee_cents AS cents FROM pretend_provider.payments WHERE state IN ('paid', 'reversed')
+       UNION ALL SELECT id::text, 'reversal', -amount_cents FROM pretend_provider.payments WHERE state = 'reversed'
+       UNION ALL SELECT request_key, kind, -amount_cents FROM pretend_provider.transfers`));
   }
 
   // The provider's own page ----------------------------------------------------
@@ -98,15 +100,18 @@ export class PretendProvider implements PaymentProvider {
   }
 
   async finish(id: string, how: How): Promise<PretendPayment> {
-    const state = how === "decline" ? "failed" : "paid";
+    const [from, to] = how === "take_back" ? ["paid", "reversed"] : how === "give_again" ? ["reversed", "paid"]
+      : ["waiting", how === "decline" ? "failed" : "paid"];
     // An invented fee: 3% and one rand, and a part of a cent goes up.
     const row = await this.ask<any>((tx) => tx.one(
-      `UPDATE pretend_provider.payments
-       SET state = $2, fee_cents = CASE WHEN $2 = 'paid' THEN ceil(amount_cents * 0.03)::bigint + 100 ELSE 0 END
-       WHERE id = $1 AND state = 'waiting' RETURNING *`, [id, state]));
-    if (row && how !== "pay_not_told") {
+      `UPDATE pretend_provider.payments p SET state = $2, amount_cents = x.cents,
+         fee_cents = CASE WHEN $2 = 'failed' THEN 0 ELSE ceil(x.cents * 0.03)::bigint + 100 END
+       FROM (SELECT id, CASE WHEN $4 THEN amount_cents - 100 ELSE amount_cents END AS cents
+             FROM pretend_provider.payments WHERE id = $1 AND state = $3 FOR UPDATE) x
+       WHERE p.id = x.id RETURNING p.*`, [id, to, from, how === "pay_less"]));
+    if (row && how !== "pay_not_told" && how !== "give_again") {
       const message: ProviderMessage = {
-        eventId: randomUUID(), paymentId: id, kind: state, amountCents: row.amount_cents, currency: row.currency,
+        eventId: randomUUID(), paymentId: id, kind: to as ProviderMessage["kind"], amountCents: row.amount_cents, currency: row.currency,
       };
       await Promise.all([this.tell(message), how === "pay_twice_told" && this.tell(message)]);
     }

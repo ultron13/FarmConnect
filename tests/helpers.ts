@@ -5,19 +5,17 @@ import { start, type Running } from "../server/src/app.js";
 import { readConfig } from "../server/src/config.js";
 import { migrate } from "../server/src/migrate.js";
 import { PEOPLE, seed } from "../server/src/seed.js";
-import { database, SECRET, type TestDatabase } from "./database.js";
+import { database, settings, type TestDatabase } from "./database.js";
 
 export class Market {
   private constructor(readonly database: TestDatabase, readonly running: Running) {}
 
   static async open(env: Record<string, string> = {}): Promise<Market> {
     const made = await database();
-    await migrate(made.adminUrl, made.roles, made.password);
+    await migrate(made.adminUrl, made.roles, made.passwords);
     await seed(made.adminUrl);
     // WORK_SECONDS 0: waiting work is done only when a test says so.
-    const running = await start(readConfig({
-      DATABASE_URL: made.appUrl, PRETEND_PROVIDER_SECRET: SECRET, PORT: "0", WORK_SECONDS: "0", ...env,
-    }));
+    const running = await start(readConfig(settings(made, { WORK_SECONDS: "0", ...env })));
     return new Market(made, running);
   }
   async close(): Promise<void> {
@@ -42,17 +40,44 @@ export class Market {
     try { return (await client.query(sql, values)).rows; } finally { await client.end(); }
   }
 
-  /** What has to be true at any moment, whatever a test did. */
+  /**
+   * What has to be true at any moment, whatever a test did. Worked out here from
+   * the tables, and not with the application's own check: a broken check that
+   * always says yes must not make these tests say yes.
+   */
   async mustAddUp(): Promise<void> {
-    const staff = await this.signIn("staff");
-    const { body } = await staff.get("/api/money");
-    const problems = [];
-    if (!body.ledgerBalances) problems.push("the ledger does not balance");
-    if (!body.matchesProvider) problems.push(`provider has ${body.providerCents}, ledger ${JSON.stringify(body.accounts)}`);
-    const stock = await this.look(
+    const problems: string[] = [];
+    const empty = async (what: string, sql: string) => {
+      const rows = await this.look(sql);
+      if (rows.length) problems.push(`${what}: ${JSON.stringify(rows.slice(0, 3))}`);
+    };
+    await empty("an entry does not balance",
+      "SELECT entry_id, sum(amount_cents) FROM ledger_lines GROUP BY entry_id HAVING sum(amount_cents) <> 0");
+    await empty("stock and its movements disagree",
       `SELECT p.id FROM products p JOIN stock_movements m ON m.product_id = p.id
        GROUP BY p.id HAVING sum(m.quantity) <> p.available`);
-    if (stock.length) problems.push("stock and its movements disagree");
+    await empty("somebody got both a refund and a payout",
+      "SELECT part_id FROM refunds JOIN payouts USING (part_id)");
+    await empty("more went back than came in",
+      `SELECT y.id FROM payments y JOIN refunds r ON r.payment_id = y.id
+       GROUP BY y.id HAVING sum(r.amount_cents) > y.received_cents`);
+    await empty("a transfer the provider does not have, or has for another amount",
+      `SELECT x.id FROM (SELECT id, amount_cents FROM refunds WHERE state = 'sent'
+         UNION ALL SELECT id, amount_cents FROM payouts WHERE state = 'sent') x
+       LEFT JOIN pretend_provider.transfers t ON t.request_key = x.id::text AND t.amount_cents = x.amount_cents
+       WHERE t.request_key IS NULL`);
+    await empty("the provider has a transfer that nobody here asked for",
+      `SELECT request_key FROM pretend_provider.transfers
+       WHERE request_key NOT IN (SELECT id::text FROM refunds UNION ALL SELECT id::text FROM payouts)`);
+    const [ledger] = await this.look("SELECT coalesce(sum(amount_cents), 0)::bigint AS cents FROM ledger_lines WHERE account = 'provider'");
+    // Only what has reached us: a message may still be under way.
+    const [provider] = await this.look(
+      `SELECT (coalesce((SELECT sum(p.amount_cents - p.fee_cents) FROM pretend_provider.payments p JOIN payments y ON y.id = p.id
+                         WHERE p.state IN ('paid', 'reversed') AND y.state = 'paid'), 0)
+             - coalesce((SELECT sum(y.received_cents) FROM payments y WHERE y.reversal IN ('open', 'loss')), 0)
+             - coalesce((SELECT sum(t.amount_cents) FROM pretend_provider.transfers t WHERE t.request_key IN
+                 (SELECT id::text FROM refunds WHERE state = 'sent' UNION ALL SELECT id::text FROM payouts WHERE state = 'sent')), 0))::bigint AS cents`);
+    if (ledger.cents !== provider.cents) problems.push(`the provider has ${provider.cents}, and the ledger ${ledger.cents}`);
     if (problems.length) throw new Error(problems.join("; "));
   }
 }
@@ -81,7 +106,7 @@ export async function crate(farmer: Caller, change: Partial<{ name: string; pric
   const day = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
   const { status, body } = await farmer.post("/api/my/products", {
     name: "Tomatoes", category: "vegetables", unit: "5 kg crate", priceCents: 8000, available: 10,
-    harvestedOn: day(-1), sellUntil: day(300), ...change,
+    harvestedOn: day(-1), sellUntil: day(150), ...change,
   }, newKey());
   if (status !== 201) throw new Error(JSON.stringify(body));
   return body;
