@@ -1,5 +1,9 @@
 # 🌾 FarmConnect SA – Enterprise Farmers Marketplace
 
+> **Nothing described here is built yet.** This page is the vision. A ✅ means wanted in the first release, not done. Market sizes, results and targets are unverified, and the legal and technical details contain known mistakes.
+>
+> The rules in [CLAUDE.md](CLAUDE.md) take priority wherever the two disagree. [Known faults](.claude/skills/release-audit/findings.md) are listed separately. Do not rely on this page for legal, tax or grant questions.
+
 ## Overview
 
 **FarmConnect SA** is a scalable enterprise-grade online marketplace platform designed specifically for South African farmers, local vendors, cooperatives, consumers, and institutional buyers.
