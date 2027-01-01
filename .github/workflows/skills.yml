@@ -1,0 +1,30 @@
+# The same two commands that people run; see CLAUDE.md.
+name: Skills
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Skills are in order
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Node version
+        run: node --version
+
+      - name: Check the skills
+        run: node scripts/check-skills.mjs
+
+      - name: Test the checker
+        if: always()
+        run: node --test scripts/check-skills.test.mjs
