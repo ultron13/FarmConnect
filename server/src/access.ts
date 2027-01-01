@@ -62,14 +62,19 @@ export class AccessGuard implements CanActivate {
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const who = this.reflector.get<string[] | undefined>(ACCESS, context.getHandler());
     const request = context.switchToHttp().getRequest<Asked>();
+    // For each route apart, so that nobody can crowd out the payment messages.
+    const stranger = `${request.socket.remoteAddress} ${context.getHandler().name}`;
     if (who?.includes("everybody")) {
-      this.limits.take(`stranger ${request.socket.remoteAddress}`);
+      this.limits.take(stranger);
       return true;
     }
     const token = tokenOf(request);
     const person = token && await this.db.as(null, (tx) =>
       tx.one<Person>("SELECT * FROM session_person($1)", [hashOf(token)]));
-    if (!person) throw new AppError("sign_in_first", 401);
+    if (!person) {
+      this.limits.take(stranger);
+      throw new AppError("sign_in_first", 401);
+    }
     this.limits.take(person.id);
     if (!who?.includes(person.role)) {
       await this.db.as(person.id, (tx) => audit(tx, "role_refused", context.getHandler().name, this.clock.now()));

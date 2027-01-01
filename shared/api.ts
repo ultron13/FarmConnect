@@ -58,13 +58,15 @@ export interface OrderView {
   payment: "none" | "waiting" | "failed" | "paid" | "held";
   /** A payment that arrived too late, or a second time, and goes back. */
   extraRefund: Transfer | null;
-  /** How many paid orders may still be cancelled. Only while it matters. */
-  cancelsLeft: number | null;
+  /** Only while a part may still be cancelled under this rule. */
+  cancels: Cancels | null;
   parts: PartView[];
 }
 
 /** What a basket costs now. The page adds up no money itself. */
-export interface Quote { totalCents: number; lines: { productId: string; totalCents: number }[] }
+/** Paid orders this buyer may still cancel before the farmer accepts. */
+export interface Cancels { left: number; most: number; days: number }
+export interface Quote { totalCents: number; lines: { productId: string; totalCents: number }[]; cancels: Cancels }
 
 export interface PayoutView { id: string; orderNumber: string; amountCents: number; state: Transfer }
 export interface NoticeView { id: number; key: string; orderNumber: string; at: string }

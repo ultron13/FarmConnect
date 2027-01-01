@@ -21,6 +21,7 @@ The database is PostgreSQL. Steps are in `server/migrations/`, listed in `server
 - The application signs in as a role that owns no tables and is neither a superuser nor `BYPASSRLS`: policies never hold those two back, and an owner could switch them off. Another role migrates.
 - A job or payment message has no signed-in person. It finds its record through one narrow function, then works as that record's owner. Never give it a role that sees everything.
 - With a pool of connections, set who is asking inside the transaction (`SET LOCAL`), or it leaks to the next person.
+- **Say who may make which change**, not only whose row it is. A buyer owns their payment, and must not be able to mark it as paid. Facts that only a job may state belong to its own role, `_worker`. It too works as the row's owner.
 - Test with the application's own filters removed.
 
 The functions that see past a policy belong to a role nobody signs in as. Each checks for itself who asks, and answers as little as it can.
@@ -34,6 +35,7 @@ Ledger, audit and stock-movement rows have no `UPDATE` and no `DELETE` for the a
 - Never edit one that has been on `main`. Add another.
 - Old code runs against the new schema during a deployment. Add first, fill in small batches, and remove in a later release.
 - Set a lock timeout, and build an index on a large table with `CONCURRENTLY`.
+- `FORCE` hides rows from the tables' owner as well. A step that corrects old rows does it as the administrator, and a test runs it on a database that has some.
 - Write the way back and run up, down, up on a copy. If going back would lose data, say so and plan a correction forwards instead.
 - Look at the real query with `EXPLAIN (ANALYZE)` on a realistic number of rows, as the application's role.
 

@@ -1,15 +1,17 @@
 import { useEffect, useState } from "react";
-import type { OrderView, ProductView, Quote } from "../../shared/api";
-import { ask, sentence, useAsk, useDo } from "./ask";
-import { Part, Press, Problem, Shown } from "./parts";
+import type { Cancels, OrderView, ProductView, Quote } from "../../shared/api";
+import { ask, Refused, sentence, useDo, useFocusNext, usePages } from "./ask";
+import { Lists, Part, Press, Problem, Shown } from "./parts";
 import { onDay, rand, t } from "./words";
 
 /** The key goes with what is in the basket, and outlives a lost connection. */
-interface Basket { key: string; items: { productId: string; quantity: number }[] }
+interface Item { productId: string; quantity: number; name: string }
+interface Basket { key: string; items: Item[] }
 const EMPTY: Basket = { key: "", items: [] };
 const KEPT = "basket";
+const wanted = (items: Item[]) => items.map(({ productId, quantity }) => ({ productId, quantity }));
 
-function useBasket(): [Basket, (items: Basket["items"]) => void] {
+function useBasket(): [Basket, (items: Item[]) => void] {
   const [basket, setBasket] = useState<Basket>(() => {
     try { return JSON.parse(sessionStorage.getItem(KEPT) ?? "") as Basket; } catch { return EMPTY; }
   });
@@ -25,38 +27,55 @@ const goToPay = async (orderId: string) => {
   location.assign(`/pretend-pay/${paymentId}`);
 };
 
-export function Market({ ordered }: { ordered(): void }) {
-  const products = useAsk<ProductView[]>("products");
+/** Said before paying, and again before cancelling. */
+const cancelRule = ({ left, most, days }: Cancels) =>
+  t(left > 0 ? "cancel.rule" : "cancel.none", { left, most, days });
+
+/** `ordered` shows My orders, with what went wrong after the order was made. */
+export function Market({ ordered }: { ordered(problem?: string): void }) {
+  const products = usePages<ProductView>("products");
   const [basket, setBasket] = useBasket();
   const { busy, problem, run } = useDo();
   const [quote, setQuote] = useState<Quote>();
   const [quoteProblem, setQuoteProblem] = useState<string>();
+  const [tries, setTries] = useState(0);
+  const focusNext = useFocusNext();
 
   useEffect(() => {
     let current = true;
     setQuote(undefined);
     setQuoteProblem(undefined);
     if (basket.items.length) {
-      ask<Quote>("quote", { items: basket.items }).then(
+      ask<Quote>("quote", { items: wanted(basket.items) }).then(
         (answer) => { if (current) setQuote(answer); },
         (error) => { if (current) setQuoteProblem(sentence(error)); });
     }
     return () => { current = false; };
-  }, [basket]);
+  }, [basket, tries]);
 
   const quantityOf = (id: string) => basket.items.find((item) => item.productId === id)?.quantity ?? 0;
-  const put = (id: string, quantity: number) => setBasket([
-    ...basket.items.filter((item) => item.productId !== id), ...(quantity > 0 ? [{ productId: id, quantity }] : []),
-  ]);
+  const put = (productId: string, name: string, quantity: number) => {
+    const others = basket.items.filter((item) => item.productId !== productId);
+    const now = basket.items.map((item) => (item.productId === productId ? { ...item, quantity } : item));
+    setBasket(quantity === 0 ? others : quantityOf(productId) ? now : [...now, { productId, quantity, name }]);
+    if (quantity === 0) focusNext(`add-${productId}`, "basket", "main");
+    else if (!quantityOf(productId)) focusNext(`more-${productId}`, `less-${productId}`);
+  };
   const order = () => run(async () => {
+    let made: OrderView;
     try {
-      const made = await ask<OrderView>("orders", { items: basket.items, expectedTotalCents: quote!.totalCents }, basket.key);
-      setBasket([]);
-      ordered();
-      await goToPay(made.id);
-    } finally {
+      made = await ask<OrderView>("orders", { items: wanted(basket.items), expectedTotalCents: quote!.totalCents }, basket.key);
+    } catch (error) {
+      // Show the new price. Not after a lost answer: the order may be there, and
+      // pressing again with the same key has to stay possible.
+      if (error instanceof Refused && error.code !== "no_connection") setTries((n) => n + 1);
       await products.reload();
+      throw error;
     }
+    setBasket([]);
+    // So that Back from the payment page comes to the order.
+    history.replaceState(null, "", "/#orders");
+    try { await goToPay(made.id); } catch (error) { ordered(sentence(error)); }
   });
 
   return <>
@@ -69,35 +88,37 @@ export function Market({ ordered }: { ordered(): void }) {
           <p className="quiet">{t("market.harvested", { date: onDay(product.harvestedOn) })} · {product.available
             ? t("market.left", { count: product.available }) : t("market.none")}</p>
           {quantity === 0
-            ? <button className="main" disabled={!product.available} aria-label={t("market.add.named", { name: product.name })}
-                onClick={() => put(product.id, 1)}>{t("market.add")}</button>
+            ? <button id={`add-${product.id}`} className="main" disabled={!product.available} aria-label={t("market.add.named", { name: product.name })}
+                onClick={() => put(product.id, product.name, 1)}>{t("market.add")}</button>
             : <div className="stepper">
-                <button aria-label={t("basket.less", { name: product.name })} onClick={() => put(product.id, quantity - 1)}>−</button>
+                <button id={`less-${product.id}`} aria-label={t("basket.less", { name: product.name })}
+                  onClick={() => put(product.id, product.name, quantity - 1)}>−</button>
                 <output aria-live="polite">{quantity}</output>
-                <button aria-label={t("basket.more", { name: product.name })} disabled={quantity >= product.available}
-                  onClick={() => put(product.id, quantity + 1)}>+</button>
+                <button id={`more-${product.id}`} aria-label={t("basket.more", { name: product.name })} disabled={quantity >= product.available}
+                  onClick={() => put(product.id, product.name, quantity + 1)}>+</button>
               </div>}
         </li>;
       })}</ul>}</Shown>
     {basket.items.length > 0 && <section className="basket" aria-label={t("basket")}>
-      <h2>{t("basket")}</h2>
+      <h2 id="basket" tabIndex={-1}>{t("basket")}</h2>
       <ul className="lines">{basket.items.map((item) => {
-        const product = products.data?.find((one) => one.id === item.productId);
         const line = quote?.lines.find((one) => one.productId === item.productId);
-        return <li key={item.productId}><span>{item.quantity} × {product?.name ?? "…"}</span><span className="money">{line && rand(line.totalCents)}</span></li>;
+        return <li key={item.productId}><span>{item.quantity} × {item.name}</span><span className="money">{line && rand(line.totalCents)}</span>
+          <button className="small" aria-label={t("basket.remove.named", { name: item.name })}
+            onClick={() => put(item.productId, item.name, 0)}>{t("basket.remove")}</button></li>;
       })}</ul>
-      <p className="quiet">{t("basket.note")}</p>
+      <p className="quiet">{t("basket.note")} {quote && cancelRule(quote.cancels)}</p>
       <Problem text={problem ?? quoteProblem} />
-      <Press busy={busy} className="main" disabled={!quote} onClick={order}>
-        {quote ? t("basket.order", { total: rand(quote.totalCents) }) : t("loading")}</Press>
+      {quoteProblem && <button onClick={() => setTries((n) => n + 1)}>{t("basket.again")}</button>}
+      {!quoteProblem && <Press busy={busy} className="main" disabled={!quote} onClick={order}>
+        {quote ? t("basket.order", { total: rand(quote.totalCents) }) : t("loading")}</Press>}
     </section>}
   </>;
 }
 
 export function MyOrders() {
-  const orders = useAsk<OrderView[]>("orders");
-  return <Shown from={orders} empty="orders.empty">{(items) => items.map((order) =>
-    <OneOrder key={order.id} order={order} changed={orders.reload} />)}</Shown>;
+  return <Lists<OrderView> path="orders" empty="orders.empty">{(order, changed) =>
+    <OneOrder key={order.id} order={order} changed={changed} />}</Lists>;
 }
 
 function OneOrder({ order, changed }: { order: OrderView; changed(): Promise<void> }) {
@@ -107,11 +128,14 @@ function OneOrder({ order, changed }: { order: OrderView; changed(): Promise<voi
   return <article className="order">
     <header><h2>{t("order.number", { number: order.number })}</h2><span className="money">{rand(order.totalCents)}</span></header>
     {coming && <p>{t("order.collect.at", { name: order.pickupPoint.name, address: order.pickupPoint.address })}</p>}
-    {order.extraRefund && <p className="note">{t(`order.late.${order.extraRefund}`)}</p>}
+    {order.extraRefund && <p className="note">{t(`order.extra.${order.extraRefund}`)}</p>}
+    {order.payment === "held" && <p className="problem">{t("payment.held")}</p>}
     {payable && order.payment === "failed" && <p className="problem">{t("payment.failed")}</p>}
     {payable && order.payment === "waiting" && <p className="note">{t("payment.waiting")}</p>}
-    {payable && <Press busy={busy} className="main" onClick={() => run(() => goToPay(order.id))}>{t("order.pay", { total: rand(order.totalCents) })}</Press>}
+    {payable && order.payment !== "held" &&
+      <Press busy={busy} className="main" onClick={() => run(() => goToPay(order.id))}>{t("order.pay", { total: rand(order.totalCents) })}</Press>}
     <Problem text={problem} />
-    {order.parts.map((part) => <Part key={part.id} part={part} as="buyer" changed={changed} />)}
+    {order.parts.map((part) => <Part key={part.id} part={part} as="buyer" changed={changed}
+      {...(part.state === "paid" && order.cancels && { rule: cancelRule(order.cancels) })} />)}
   </article>;
 }

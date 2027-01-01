@@ -70,7 +70,9 @@ export class Payments {
         "SELECT 1 FROM payment_messages WHERE event_id = $1 AND state = 'received' FOR UPDATE", [eventId]);
       if (!open) return;
       const payment = await this.locked(tx, message.payment_id);
-      if (message.amount_cents !== payment.amount_cents || message.currency !== payment.currency) {
+      // A message that the provider itself does not confirm. If both name
+      // another amount than ours, the payment is held, and staff see that.
+      if (message.amount_cents !== answer?.amountCents || message.currency !== answer?.currency) {
         await audit(tx, "message_with_wrong_amount", payment.id, this.clock.now());
       }
       await this.apply(tx, payment, answer);

@@ -44,7 +44,7 @@ Somebody will knock on a stranger's door, or feed their children from a stranger
 ## Disputes
 
 1. Hold that part of the payment if the provider can, and tell both sides what happens next and by when.
-2. Hear both. Keep photos, messages and the handover record together.
+2. Hear both, and let each read what the other said. Keep photos, messages and the handover record together.
 3. Somebody without an interest in the outcome decides, by written rules, and gives the reason.
 4. Refund or pay through `money-and-payments`, and offer one appeal.
 

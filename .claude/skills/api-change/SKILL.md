@@ -25,10 +25,12 @@ Keep three jobs apart, whatever the framework: the **route** checks permission a
 - Times are UTC with an offset. A delivery day is a date in South Africa.
 - Anything that charges, orders, refunds, approves or pays out requires an idempotency key. The same key with different content is refused.
 - Somebody else's record answers 404, not 403: 403 confirms that it exists.
-- Lists have a limit and a cursor. A public list shows only what a stranger may see.
+- A correction names the version that the person saw, and is refused if it has changed.
+- Lists have a limit and a cursor, with what is most urgent first: `page` in `server/src/store.ts`. A public list shows only what a stranger may see.
 - Something with a history is closed or hidden, never deleted: a product that was sold stays on the old order, at the old price.
 - Changing a state is its own action, such as cancel or approve, not an update of a status field. See `order-lifecycle`.
 - **Never wait for another company's server inside a database transaction.** Save what is to be done, commit, then do it.
+- A database that is away answers 503 with "try again", and the next request works again.
 - Errors have a stable code and say what the person can do. No stack trace, query or personal detail.
 - A new setting has a documented example, and the application refuses to start without one it needs.
 - A published endpoint is not changed under an old phone. Add first, and remove later.

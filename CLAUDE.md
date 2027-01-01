@@ -68,6 +68,8 @@ before starting, and update it in the same commit when a change makes it wrong.
 | `npm run demo` | Starts the mock on this computer |
 | `npm run typecheck` | Checks the types |
 | `npm test` | Rules, journeys and safety, on a real PostgreSQL |
+| `npm run backup` | Saves the mock's database, and proves that it can be restored |
+| `npm run restore -- FILE` | Puts a backup back, when the mock is stopped |
 | `npm run build` | Builds the mock into a folder that is not committed |
 | `npm run test:browser` | The journeys in Chrome, after a build |
 | `node scripts/check-skills.mjs` | Checks every skill and this file |
@@ -92,15 +94,21 @@ data**. They are not decisions for real use.
 - **Buyer does not collect:** the seller is paid, after a reminder and 24 hours.
 - **Dispute nobody settles in 7 days:** the buyer is refunded, unless the
   collection code proves the handover.
+- **Both sides of a dispute are heard.** The farmer may answer, and may still
+  enter the code, which proves the handover.
+- **Cancelling is free until the farmer accepts,** 3 paid orders in 30 days.
+- **It behaves like a system in real use**, although it is not one: it recovers
+  from a crash, loses no money problem, and is checked every day.
 
-The 24 hours and 7 days are settings, and first guesses.
+The hours, days and numbers are settings, and first guesses.
 
 ## Before real use
 
 Each needs the owner's answer, and the legal ones an attorney's first.
 
 - The real city and the first sellers, and whether they need cash.
-- The no-show and dispute rules under consumer law, and who decides disputes.
+- The no-show, cancelling and dispute rules under consumer law, and who decides
+  disputes.
 - Hosting, and a payment provider that is registered in South Africa and can
   split a payment between sellers.
 

@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { fileURLToPath } from "node:url";
 import type { Running } from "../../server/src/app.js";
-import { database, SECRET, type TestDatabase } from "../database.js";
+import { database, settings, type TestDatabase } from "../database.js";
 
 // The built application, as the demo runs it: `npm run build` comes first.
 const built = (file: string): string => new URL(`../../dist/server/src/${file}.js`, import.meta.url).href;
@@ -15,10 +15,10 @@ let running: Running;
 
 test.beforeAll(async () => {
   made = await database();
-  await migrate(made.adminUrl, made.roles, made.password);
+  await migrate(made.adminUrl, made.roles, made.passwords);
   await seed(made.adminUrl);
   running = await start(
-    readConfig({ DATABASE_URL: made.appUrl, PRETEND_PROVIDER_SECRET: SECRET, PORT: "0", WORK_SECONDS: "1" }),
+    readConfig(settings(made, { WORK_SECONDS: "1", CANCEL_LIMIT: "3" })),
     fileURLToPath(new URL("../../dist/client", import.meta.url)));
 });
 test.afterAll(async () => {
@@ -129,7 +129,7 @@ test("a declined payment, a second try, a problem, and a decision", async ({ pag
   await press(thandi, "Send report");
 
   const lerato = await as(page, /Lerato/);
-  await expect(lerato.getByText("Reported: Nobody was there at four o'clock.")).toBeVisible();
+  await expect(lerato.getByText("The buyer says: Nobody was there at four o'clock.")).toBeVisible();
   await lerato.getByLabel(/^Your reason/).fill("The farmer agrees that he was late.");
   await picture(lerato, "staff-dispute");
   await press(lerato, "Give the buyer the money back");
@@ -166,4 +166,232 @@ test("it fits a narrow phone with text at twice the size, and a long name", asyn
     expect(await tooWide(one)).toEqual([]);
   }
   await picture(thandi, "narrow-large-text");
+});
+
+/** Two people, and one product on sale. */
+async function onSale(page: Page, name: string, price = "20", count = "5"): Promise<{ nomsa: Page; thandi: Page }> {
+  const nomsa = await as(page, /Nomsa/);
+  await list(nomsa, name, price, count);
+  return { nomsa, thandi: await as(page, /Thandi/) };
+}
+/** Orders and pays, and is back at My orders. */
+async function buy(buyer: Page, name: string, total: RegExp, how = "Pay"): Promise<void> {
+  await press(buyer, "Market");
+  await press(buyer, `Add ${name} to basket`);
+  await press(buyer, total);
+  if (how !== "Pay") await buyer.getByText("Try something that can go wrong").click();
+  await press(buyer, how);
+  await buyer.getByRole("link", { name: "Back to FarmConnect" }).click();
+}
+const orderOf = (page: Page, food: string) => page.locator("article", { hasText: food });
+const focused = (page: Page) => page.evaluate(() => document.activeElement?.getAttribute("aria-label") || document.activeElement?.textContent || document.activeElement?.tagName);
+
+test("an answer that takes longer than the next question still arrives (FC-039)", async ({ page }) => {
+  const { thandi } = await onSale(page, "Slow beans");
+  await thandi.route("**/api/products*", async (route) => { await new Promise((resolve) => setTimeout(resolve, 5000)); await route.fallback(); });
+  await thandi.reload();
+  await expect(thandi.getByRole("heading", { name: "Slow beans" })).toBeVisible({ timeout: 9000 });
+});
+
+test("something no longer for sale can be taken out of the basket, and the rest is ordered (FC-040)", async ({ page }) => {
+  const { nomsa, thandi } = await onSale(page, "Gone pears");
+  await list(nomsa, "Kept plums", "30", "2");
+  await press(thandi, "Add Gone pears to basket");
+  await press(thandi, "Add Kept plums to basket");
+  await nomsa.locator("li", { hasText: "Gone pears" }).getByRole("button", { name: "Take off sale" }).click();
+  await thandi.reload();
+  const basket = thandi.getByRole("region", { name: "Your basket" });
+  await expect(basket.getByText("1 × Gone pears")).toBeVisible();
+  await expect(basket.getByText(/there is not enough left/)).toBeVisible();
+  await press(thandi, "Remove Gone pears from the basket");
+  await press(thandi, /Order and pay R30\.00/);
+  await expect(thandi.getByRole("heading", { name: "PretendPay" })).toBeVisible();
+});
+
+test("the order is made but payment cannot open: the buyer sees both (FC-041)", async ({ page }) => {
+  const { thandi } = await onSale(page, "Unpaid peas");
+  await thandi.route("**/api/orders/*/pay", (route) => route.fulfill({ status: 503, json: { code: "provider_unreachable" } }), { times: 1 });
+  await press(thandi, "Add Unpaid peas to basket");
+  await press(thandi, /Order and pay R20\.00/);
+  await expect(thandi.getByText("The payment company does not answer. No money was taken. Please try again.")).toBeVisible();
+  await expect(thandi.getByRole("button", { name: "My orders" })).toHaveAttribute("aria-current", "page");
+  await orderOf(thandi, "Unpaid peas").getByRole("button", { name: "Pay R20.00" }).click();
+  await expect(thandi.getByRole("heading", { name: "PretendPay" })).toBeVisible();
+});
+
+test("one lost answer about the price can be asked for again (FC-042)", async ({ page }) => {
+  const { thandi } = await onSale(page, "Lost leeks");
+  await thandi.route("**/api/quote", (route) => route.abort(), { times: 1 });
+  await press(thandi, "Add Lost leeks to basket");
+  await press(thandi, "Ask for the price again");
+  await expect(thandi.getByRole("button", { name: /Order and pay R20\.00/ })).toBeEnabled();
+});
+
+test("both sides are heard, and the code proves the handover (FC-043)", async ({ page }) => {
+  const { nomsa, thandi } = await onSale(page, "Disputed dates");
+  await buy(thandi, "Disputed dates", /Order and pay R20\.00/);
+  await press(nomsa, "Orders");
+  const theirs = orderOf(nomsa, "Disputed dates"), mine = orderOf(thandi, "Disputed dates");
+  await theirs.getByRole("button", { name: "Accept" }).click();
+  await theirs.getByRole("button", { name: "It is ready to collect" }).click();
+  const code = await mine.locator(".code output").innerText();
+  await mine.getByRole("button", { name: "Report a problem" }).click();
+  await mine.getByLabel("What is wrong?").fill("They are too small.");
+  await mine.getByRole("button", { name: "Send report" }).click();
+  await expect(theirs.getByText("The buyer says: They are too small.")).toBeVisible();
+  await theirs.getByLabel(/^What happened/).fill("They are the size that I listed.");
+  await picture(nomsa, "farmer-dispute");
+  await theirs.getByRole("button", { name: "Send your side" }).click();
+  await expect(mine.getByText("The farmer says: They are the size that I listed.")).toBeVisible();
+  await theirs.getByLabel("Buyer's 6-digit code").fill(code);
+  await theirs.getByRole("button", { name: "Prove the handover" }).click();
+  await expect(theirs.getByText("The buyer's code proved the handover.").first()).toBeVisible();
+  const lerato = await as(page, /Lerato/);
+  await expect(orderOf(lerato, "Disputed dates").getByText(/the farmer is paid, because the code proved/)).toBeVisible();
+  await picture(lerato, "staff-both-sides");
+  expect(await tooWide(nomsa)).toEqual([]);
+});
+
+test("time that passes in one window passes in the other (FC-054)", async ({ page }) => {
+  const { nomsa, thandi } = await onSale(page, "Timely turnips");
+  const time = (one: Page) => one.getByText(/^Demo time:/);
+  await thandi.getByText("Let time pass").click();
+  const before = await time(nomsa).innerText();
+  await press(thandi, "7 days");
+  await expect(time(nomsa)).not.toHaveText(before);
+  await expect(time(nomsa)).toHaveText(await time(thandi).innerText());
+  await nomsa.getByText("List something new").click();
+  const today = await nomsa.getByLabel("Harvested on").inputValue();
+  expect(today).toBe(await nomsa.getByLabel("Harvested on").getAttribute("max"));
+});
+
+test("a keyboard keeps its place, and hears what happened (FC-055)", async ({ page }) => {
+  const { nomsa, thandi } = await onSale(page, "Keyed kale");
+  const add = thandi.getByRole("button", { name: "Add Keyed kale to basket" });
+  await add.focus();
+  await thandi.keyboard.press("Enter");
+  await expect.poll(() => focused(thandi)).toBe("One more Keyed kale");
+  await thandi.getByRole("button", { name: "One less Keyed kale" }).focus();
+  await thandi.keyboard.press("Enter");
+  await expect.poll(() => focused(thandi)).toBe("Add Keyed kale to basket");
+
+  await buy(thandi, "Keyed kale", /Order and pay R20\.00/);
+  await press(nomsa, "Orders");
+  const theirs = orderOf(nomsa, "Keyed kale");
+  await theirs.getByRole("button", { name: "Cancel" }).press("Enter");
+  await expect.poll(() => focused(nomsa)).toBe("Cancel this order? It cannot be undone.");
+  await theirs.getByRole("button", { name: "Go back" }).press("Enter");
+  await expect.poll(() => focused(nomsa)).toBe("Cancel");
+  await theirs.getByRole("button", { name: "Accept" }).press("Enter");
+  await expect.poll(() => focused(nomsa)).toBe("Farmer accepted");
+  await theirs.getByRole("button", { name: "Cancel" }).press("Enter");
+  await theirs.getByRole("button", { name: "Yes, cancel it" }).press("Enter");
+  // It is now under Finished, and the keyboard is at the start of the lists.
+  await expect.poll(() => nomsa.evaluate(() => document.activeElement?.id)).toBe("main");
+  await expect(nomsa.getByRole("region", { name: "Finished" }).getByText("Keyed kale")).toBeVisible();
+});
+
+test("a double press does it once, and cancelling asks first (FC-038)", async ({ page }) => {
+  const { nomsa, thandi } = await onSale(page, "Double dill");
+  await buy(thandi, "Double dill", /Order and pay R20\.00/);
+  const mine = orderOf(thandi, "Double dill");
+  await expect(mine.getByText(/You can cancel free of charge until the farmer accepts/)).toBeVisible();
+  let cancels = 0;
+  thandi.on("request", (request) => { if (request.url().endsWith("/cancel")) cancels++; });
+  await mine.getByRole("button", { name: "Cancel" }).click();
+  await expect(mine.getByText("Cancel this order? It cannot be undone.")).toBeVisible();
+  expect(cancels).toBe(0);
+  await press(nomsa, "Orders");
+  let accepts = 0;
+  await nomsa.route("**/accept", async (route) => { accepts++; await new Promise((resolve) => setTimeout(resolve, 300)); await route.fallback(); });
+  await orderOf(nomsa, "Double dill").getByRole("button", { name: "Accept" }).dblclick();
+  await expect(orderOf(nomsa, "Double dill").getByText("Farmer accepted", { exact: true }).first()).toBeVisible();
+  expect(accepts).toBe(1);
+});
+
+test("the next person does not get the last one's basket", async ({ page }) => {
+  const { thandi } = await onSale(page, "Private prunes");
+  await press(thandi, "Add Private prunes to basket");
+  await press(thandi, "Change person");
+  await press(thandi, /Pieter/);
+  await expect(thandi.getByRole("heading", { name: "Private prunes" })).toBeVisible();
+  await expect(thandi.getByRole("region", { name: "Your basket" })).toHaveCount(0);
+});
+
+test("a farmer's count does not overwrite a sale made meanwhile (FC-052)", async ({ page }) => {
+  const { nomsa, thandi } = await onSale(page, "Counted corn", "20", "9");
+  const field = nomsa.getByLabel("Number of Counted corn left");
+  await field.fill("12");
+  await buy(thandi, "Counted corn", /Order and pay R20\.00/);
+  const crate = nomsa.locator("li", { hasText: "Counted corn" });
+  await expect(crate.getByText("8 left")).toBeVisible();
+  await crate.getByRole("button", { name: "Save" }).click();
+  await expect(crate.getByText("Somebody bought some while you were counting. Please look at the new number.")).toBeVisible();
+  await expect(field).toHaveValue("8");
+});
+
+test("staff see a problem, decide it with a reason, and the trail has it (FC-035, FC-046)", async ({ page }) => {
+  const { thandi } = await onSale(page, "Short sage");
+  await press(thandi, "Add Short sage to basket");
+  await press(thandi, /Order and pay R20\.00/);
+  await thandi.getByText("Try something that can go wrong").click();
+  await press(thandi, "Pay one rand too little");
+  await thandi.getByRole("link", { name: "Back to FarmConnect" }).click();
+  await expect(orderOf(thandi, "Short sage").getByText(/took another amount than it should have/)).toBeVisible();
+  const lerato = await as(page, /Lerato/);
+  await press(lerato, /^To do \(1\)/);
+  await expect(lerato.getByText("R19.00")).toBeVisible();
+  await lerato.getByLabel(/^What did you find out/).fill("Their typing mistake.");
+  await picture(lerato, "staff-to-do");
+  await press(lerato, "Give it back now");
+  await expect(lerato.getByText("No money problem waits for you.")).toBeVisible();
+  await expect(orderOf(thandi, "Short sage").getByText(/It has been sent back/)).toBeVisible();
+  await press(lerato, "System");
+  await expect(lerato.getByText("The jobs are being done.")).toBeVisible();
+  await expect(lerato.getByText("A payment was given back")).toBeVisible();
+  await picture(lerato, "staff-system");
+
+  // The alarm really goes off, and really stops.
+  const { default: pg } = await import("pg");
+  const admin = new pg.Client({ connectionString: made.adminUrl });
+  await admin.connect();
+  await admin.query("INSERT INTO pretend_provider.transfers (request_key, kind, amount_cents) VALUES ('stray', 'payout', 777)");
+  await press(lerato, "Money");
+  await press(lerato, "Compare now");
+  await expect(lerato.getByText(/list differs from ours/)).toBeVisible();
+  await expect(lerato.getByText("We have nothing, they have −R7.77")).toBeVisible();
+  await picture(lerato, "staff-alarm");
+  expect(await tooWide(lerato)).toEqual([]);
+  await admin.query("DELETE FROM pretend_provider.transfers WHERE request_key = 'stray'");
+  await admin.end();
+  await press(lerato, "Compare now");
+  await expect(lerato.getByText("The ledger adds up, and the payment company agrees.")).toBeVisible();
+});
+
+test("an old answer that arrives late does not undo what the page already shows", async ({ page }) => {
+  const { nomsa, thandi } = await onSale(page, "Late lettuce");
+  await buy(thandi, "Late lettuce", /Order and pay R20\.00/);
+  await press(nomsa, "Orders");
+  const theirs = orderOf(nomsa, "Late lettuce");
+  await expect(theirs.getByRole("button", { name: "Accept" })).toBeVisible();
+  let asked = (): void => undefined, release = (): void => undefined;
+  const wasAsked = new Promise<void>((resolve) => { asked = resolve; });
+  const released = new Promise<void>((resolve) => { release = resolve; });
+  const arrived = new Promise<void>((resolve) => {
+    void nomsa.route("**/api/parts?show=open", async (route) => {
+      const old = await route.fetch();
+      asked();
+      await released;
+      await route.fulfill({ response: old });
+      resolve();
+    }, { times: 1 });
+  });
+  await wasAsked;
+  await theirs.getByRole("button", { name: "Accept" }).click();
+  await expect(theirs.getByText("Farmer accepted", { exact: true }).first()).toBeVisible();
+  release();
+  await arrived;
+  // Long enough to be drawn, and shorter than the next question.
+  await nomsa.waitForTimeout(300);
+  await expect(theirs.getByRole("button", { name: "Accept" })).toHaveCount(0, { timeout: 1 });
 });

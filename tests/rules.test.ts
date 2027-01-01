@@ -1,5 +1,7 @@
 import { describe, expect, test } from "vitest";
-import { STATES } from "../shared/api.js";
+import { readdirSync, readFileSync } from "node:fs";
+import { PROBLEM_ACTIONS, STATES } from "../shared/api.js";
+import { centsOf, known, rand } from "../client/src/words.js";
 import { readConfig } from "../server/src/config.js";
 import { commissionOf } from "../server/src/money.js";
 import { deadlines } from "../server/src/parts.js";
@@ -65,4 +67,38 @@ describe("settings", () => {
     ["hours below one", { ...good, DISPUTE_HOURS: "0" }, /DISPUTE_HOURS/],
     ["all of it as commission", { ...good, COMMISSION_BASIS_POINTS: "10000" }, /below 10000/],
   ])("it refuses to start with %s", (_, env, message) => expect(() => readConfig(env)).toThrow(message));
+});
+
+describe("words", () => {
+  test.each([[8050, "R80.50"], [-5, "\u2212R0.05"], [123456789, "R1\u00a0234\u00a0567.89"], [0, "R0.00"]])("%d cents is %s", (cents, text) =>
+    expect(rand(cents)).toBe(text));
+  test.each([["80", 8000], ["80.50", 8050], ["R80,50", 8050], ["12345", 1234500],
+    ["80.5", null], ["1 234", null], ["", null], ["-5", null], ["80.505", null], ["1e3", null]])("a price written %j is %j", (text, cents) =>
+    expect(centsOf(text)).toBe(cents));
+
+  // Every code, message and entry that the server can send has a sentence.
+  const source = (folder: string) => readdirSync(new URL(folder, import.meta.url)).filter((file) => /\.(ts|sql)$/.test(file))
+    .map((file) => readFileSync(new URL(folder + file, import.meta.url), "utf8")).join("\n");
+  const server = source("../server/src/"), sql = source("../server/migrations/");
+  const all = (text: string, pattern: RegExp) => [...new Set([...text.matchAll(pattern)].map((match) => match[1]!))];
+  const without = (group: string, names: string[]) => {
+    expect(names.length).toBeGreaterThan(2);
+    return names.filter((name) => !known(`${group}.${name}`));
+  };
+  test("for everything that is refused", () => {
+    expect(without("error", [...all(server, /new AppError\("(\w+)"/g), ...all(server, /code: "(\w+)"/g)])).toEqual([]);
+  });
+  test("for every notice", () => {
+    const tell = server.match(/const TELL[^=]*= \{([^;]*)\};/)![1]!;
+    const names = [...tell.matchAll(/(\w+): \[([^\]]*)\]/g)].flatMap(([, name, who]) => all(who!, /"(\w+)"/g).map((one) => `${name}.${one}`));
+    expect(without("notice", [...names, "reminder_paid.seller", "reminder_accepted.buyer", "reminder_accepted.seller", "reminder_ready.buyer", "reminder_disputed.seller"])).toEqual([]);
+  });
+  test("for every entry in the ledger, and every account", () => {
+    expect(without("entry", all(sql, /PERFORM post\('(\w+)'/g))).toEqual([]);
+    expect(without("account", all(sql, /^--   (\w+) {2,}/gm))).toEqual([]);
+  });
+  test("for every state, and for what each side waits for", () => {
+    expect(without("state", Object.values(MOVES).flatMap(({ from, to }) => [...from, to]))).toEqual([]);
+    expect(without("problem.do", [...PROBLEM_ACTIONS])).toEqual([]);
+  });
 });

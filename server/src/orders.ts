@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type {
-  AuditView, LineView, NoticeView, OrderView, Page, PartView, PayoutView, ProductView, Quote, Role, Transfer,
+  AuditView, Cancels, LineView, NoticeView, OrderView, Page, PartView, PayoutView, ProductView, Quote, Role, Transfer,
 } from "../../shared/api.js";
 import { later, type Clock } from "./clock.js";
 import type { Config } from "./config.js";
@@ -136,7 +136,8 @@ export class Orders {
   async quote(buyerId: string, items: Item[]): Promise<Quote> {
     return this.db.as(buyerId, async (tx) => {
       const lines = (await this.priced(tx, items)).map(({ product, totalCents }) => ({ productId: product.id as string, totalCents }));
-      return { lines, totalCents: lines.reduce((sum, line) => sum + line.totalCents, 0) };
+      const left = await this.cancelsLeft(tx, null, this.clock.now());
+      return { lines, totalCents: lines.reduce((sum, line) => sum + line.totalCents, 0), cancels: this.cancels(left) };
     });
   }
 
@@ -266,9 +267,12 @@ export class Orders {
   }
 
   /** How many paid orders this buyer may still cancel. Another part of one counts once. */
-  private async cancelsLeft(tx: Tx, orderId: string, now: Date): Promise<number> {
+  private async cancelsLeft(tx: Tx, orderId: string | null, now: Date): Promise<number> {
     const row = await tx.one("SELECT my_cancelled_orders($1, $2) AS n", [later(now, -24 * this.config.cancelDays), orderId]);
     return Math.max(0, this.config.cancelLimit - row!.n);
+  }
+  private cancels(left: number): Cancels {
+    return { left, most: this.config.cancelLimit, days: this.config.cancelDays };
   }
 
   accept(sellerId: string, partId: string): Promise<unknown> {
@@ -391,7 +395,7 @@ export class Orders {
         pickupPoint: { name: place.name, address: place.address },
         payment: last?.state ?? "none",
         extraRefund: extra.filter((refund) => refund.order_id === order.id).map((row) => transfer(row) as Transfer)[0] ?? null,
-        cancelsLeft: left.get(order.id) ?? null,
+        cancels: left.has(order.id) ? this.cancels(left.get(order.id)!) : null,
         parts: parts.filter((part) => part.order_id === order.id).map((part) => views.get(part.id)!),
       };
     });

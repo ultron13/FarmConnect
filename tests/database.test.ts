@@ -8,11 +8,11 @@ import { readConfig } from "../server/src/config.js";
 import { PEOPLE, seed } from "../server/src/seed.js";
 import { MOVES } from "../server/src/states.js";
 import { database, settings } from "./database.js";
-import { again, crate, Market, only, order, paid, pay, type Caller } from "./helpers.js";
+import { again, crate, Market, only, order, paid, type Caller } from "./helpers.js";
 
 // The database alone, with the application's own checks gone.
 let market: Market;
-let thandi: Caller, pieter: Caller, nomsa: Caller, yusuf: Caller, staff: Caller;
+let thandi: Caller, nomsa: Caller, yusuf: Caller;
 const T = PEOPLE.thandi.id, P = PEOPLE.pieter.id, N = PEOPLE.greenhill.id, Y = PEOPLE.sunrise.id, L = PEOPLE.staff.id;
 
 const ask = (db: Db, who: string | null, sql: string, values: unknown[] = []) => db.as(who, (tx) => tx.rows(sql, values));
@@ -30,9 +30,8 @@ let paymentId: string;
 
 beforeAll(async () => {
   market = await Market.open();
-  [thandi, pieter, nomsa, yusuf, staff] = await Promise.all(
-    (["thandi", "pieter", "greenhill", "sunrise", "staff"] as const).map((who) => market.signIn(who))) as
-    [Caller, Caller, Caller, Caller, Caller];
+  [thandi, nomsa, yusuf] = await Promise.all(
+    (["thandi", "greenhill", "sunrise"] as const).map((who) => market.signIn(who))) as [Caller, Caller, Caller];
   const until = async (state: "ready" | "fulfilled") => {
     const one = await paid(market, thandi, [await crate(nomsa), 1]);
     const path = `/api/parts/${only(one).id}`;
@@ -53,7 +52,7 @@ beforeAll(async () => {
   made.two = await paid(market, thandi, [await crate(nomsa), 1], [await crate(yusuf), 1]);
   made.unpaid = await order(thandi, [await crate(nomsa), 1]);
   ({ body: { paymentId } } = await thandi.post(`/api/orders/${made.unpaid.id}/pay`));
-  await thandi.post("/api/disputes/x/decide", {});
+  await thandi.post("/api/disputes/x/decide", {}); // refused, and so in the audit trail
   await market.work();
 });
 afterAll(() => market?.close());
@@ -125,6 +124,24 @@ describe("writing: each side only its own facts", () => {
       VALUES ($1, $2, $3, 1, 'ZAR', 'failed', now(), now())`, [randomUUID(), made.paid.id, T]));
   });
 
+  test("a buyer who reports a problem cannot decide it at once", async () => {
+    await expect(market.running.db.as(T, async (tx) => {
+      await tx.rows("UPDATE order_parts SET state = 'disputed' WHERE id = $1", [only(made.ready).id]);
+      await tx.rows("INSERT INTO disputes (part_id, reason, outcome, decided_at, decided_by, decision_reason, created_at) VALUES ($1, 'r', 'refund_buyer', now(), $2, 'x', now())",
+        [only(made.ready).id, L]);
+    })).rejects.toThrow(/row-level security/);
+  });
+
+  test("a payment that came never un-comes, and the bank's part and the staff's part stay apart", async () => {
+    const [{ id }] = await market.look("SELECT id FROM payments WHERE order_id = $1", [made.paid.id]);
+    for (const change of ["state = 'failed'", "state = 'waiting'", "state = 'held'"]) {
+      await expect(jobs(T, `UPDATE payments SET ${change} WHERE id = $1`, [id])).rejects.toThrow(/may not go from paid/);
+    }
+    await expect(jobs(T, "UPDATE payments SET received_cents = 1 WHERE id = $1", [id])).rejects.toThrow(/does not change|violates/);
+    await expect(jobs(T, "UPDATE payments SET reversal = 'loss' WHERE id = $1", [id])).rejects.toThrow(/reversal may not go/);
+    await nothing(app(L, "UPDATE payments SET reversal = 'open' WHERE id = $1 RETURNING 1", [id]));
+  });
+
   test("a farmer", async () => {
     const ready = only(made.ready).id;
     await nothing(app(N, "UPDATE order_parts SET state = 'fulfilled' WHERE id = $1 RETURNING 1", [ready]));
@@ -138,7 +155,7 @@ describe("writing: each side only its own facts", () => {
 
   test("refunds: only what is due, from the payment that it is for", async () => {
     const [payment] = await market.look("SELECT id FROM payments WHERE order_id = $1", [made.paid.id]);
-    const refund = (db: typeof app, who: string, part: string | null, cents: number, by = T, orderId = made.paid.id, from = payment.id) => nothing(db(who,
+    const refund = (db: typeof app, who: string, part: string | null, cents: number, by: string = T, orderId = made.paid.id, from = payment.id) => nothing(db(who,
       `INSERT INTO refunds (id, payment_id, order_id, buyer_id, part_id, amount_cents, state, next_try_at, created_at)
        VALUES ($1, $2, $3, $4, $5, $6, 'requested', now(), now())`, [randomUUID(), from, orderId, by, part, cents]));
     for (const db of [app, jobs]) {

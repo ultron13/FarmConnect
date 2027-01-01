@@ -35,7 +35,8 @@ button, .button {
 }
 button.main { background: var(--maize); border-color: var(--maize); color: #14211a; }
 button.danger { background: #b3261e; border-color: #b3261e; color: #fff; }
-button:disabled { opacity: .55; cursor: default; }
+button:disabled, button[aria-disabled=true] { opacity: .55; cursor: default; }
+button.small { min-height: 2.75rem; padding: .25rem .625rem; font-size: .9375rem; flex: none; }
 button:hover:not(:disabled), .button:hover { filter: brightness(.94); }
 :focus-visible { outline: 3px solid #1a73e8; outline-offset: 2px; }
 summary { min-height: 2.75rem; display: flex; align-items: center; gap: .5rem; cursor: pointer; font-weight: 600; }
@@ -83,6 +84,10 @@ details.card { display: block; padding-block: .25rem; }
 .entry { border-top: 1px solid var(--line); padding-top: .5rem; }
 .entry h3 small { display: inline; font-family: system-ui, sans-serif; font-weight: 400; }
 [role=alert]:empty, [role=status]:empty { position: absolute; }
+.done { display: grid; gap: 1rem; }
+.done > h2 { border-top: 2px solid var(--line); padding-top: 1rem; }
+.done .part { opacity: .9; }
+[tabindex="-1"]:focus { outline: none; } [tabindex="-1"]:focus-visible { outline: 3px solid #1a73e8; }
 .empty { padding: 2rem 0; color: var(--quiet); }
 .note { background: var(--soft); border-radius: .375rem; padding: .625rem .75rem; }
 .problem { color: var(--tomato); font-weight: 600; }

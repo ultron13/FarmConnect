@@ -33,12 +33,12 @@ Alert on what hurts people, and say in each alert what to do:
 - The daily comparison with the payment provider not agreeing, or not running
 - Backups missing, the disk filling, certificates near their end
 
-One check says that the process is alive, and another that it can reach what it needs. No promise such as "99.9%" until it has been measured.
+One check says that the process is alive, `/api/health/live`, and another that it can reach what it needs and that the jobs are being done, `/api/health/ready`. Nothing in the mock tells anybody by itself yet. No promise such as "99.9%" until it has been measured.
 
 ## Backups
 
 - Decide with the owner how much may be lost and how long it may take. Then test it.
-- **A backup that was never restored is a hope.** Restore one on a schedule, check that the ledger balances and isolation still holds, and write down how long it took.
+- **A backup that was never restored is a hope.** `npm run backup` restores each one as a trial before it says that it was made. In real use restore one on a schedule too, check that the ledger balances and isolation still holds, and write down how long it took.
 - Keep a copy that the application's own account cannot delete. Files and encryption keys need one as well.
 - After a restore, payments made since the backup exist only at the provider. Compare before taking new orders or paying anybody.
 

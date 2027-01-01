@@ -7,7 +7,7 @@ description: "Design or change anything in FarmConnect that moves or counts mone
 
 A farmer plans a season around what this says they are owed. It has to be right to the cent, and explainable.
 
-The code: `server/src/payments.ts`, `server/src/ledger.ts` with the meaning of each account, and `server/src/provider.ts` for what lies outside.
+The code: `server/src/payments.ts`, and `server/src/provider.ts` for what lies outside. The database writes the ledger itself, in `server/migrations/002_enterprise_rules.up.sql`, which also says what each account means. No program may write it.
 
 ## What must stay true
 
@@ -34,8 +34,11 @@ Messages arrive late, twice, out of order, or never. So also ask about payments 
 - **Paid after the order expired, or paid twice:** refund, or confirm if stock is still there. Never leave it unexplained.
 - **We asked and got no answer:** it may have worked. Ask again with the same key before trying anew.
 - **Sold by weight:** the crate weighs less than ordered. Say beforehand how the difference is charged or returned, and never charge more than was agreed.
+- **The provider took another amount:** it pays for nothing and goes back whole, by staff or by itself after 48 hours. The buyer is told, and cannot pay that order again.
+- **The bank takes a payment back:** nothing more goes out for that order until staff say that it was restored, which the provider has to confirm, or that it is lost. A farmer who did the work is still paid, and the loss is in the ledger.
+- **A transfer fails:** try it for ever with the same key, more and more slowly. Staff see it from the fifth time on, and can hurry it.
 - **Several sellers in one order:** each part is fulfilled, refunded and paid by itself, and delivery and discounts are shared by a written rule.
-- **Refund:** never more than was paid, in total, and it says who bears the commission and fee. After a payout, the seller owes it: agree the rule with sellers beforehand.
+- **Refund:** never more than was paid, in total, and it says who bears the commission and fee. In the mock FarmConnect bears the fee, which is why cancelling has a limit; see `order-lifecycle`. After a payout, the seller owes it: agree the rule with sellers beforehand.
 - **Cash at pickup:** not before the owner agrees to it. It has its own way through `order-lifecycle`. We never have that money: record the sale and the commission owed.
 - **A changed bank account:** see `security-review` before paying anything into it.
 
@@ -45,4 +48,4 @@ Decide it for each line, from the product and the seller, not as one rate on the
 
 ## Every day
 
-Compare our ledger with the provider's settlement report: each payment, refund, fee and payout. Explain every difference, and stop payouts while a large one is open. A report that did not run is an alert too.
+Compare our ledger with the provider's settlement report: each payment, refund, fee and payout. Compare one by one: two mistakes can hide each other in a total. What is still on its way is not a difference. Explain every other one, and stop payouts while one is open. A report that did not run is an alert too.

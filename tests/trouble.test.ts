@@ -355,19 +355,19 @@ describe("cancelling (FC-048, 050, 051)", () => {
       const cancel = (id: string, who = buyer) => who.post(`/api/parts/${id}/cancel`);
 
       const one = await make();
-      expect(one.cancelsLeft).toBe(2);
+      expect(one.cancels!.left).toBe(2);
       // Two farmers in one order count once.
       for (const part of one.parts) expect((await cancel(part.id)).status).toBe(204);
       const two = await make();
-      expect(two.cancelsLeft).toBe(1);
+      expect(two.cancels!.left).toBe(1);
       expect((await cancel(two.parts[0]!.id)).status).toBe(204);
       // The rest of an order that was already counted.
       expect((await cancel(two.parts[1]!.id)).status).toBe(204);
 
       const three = await make();
-      expect(three).toMatchObject({ cancelsLeft: 0, parts: [{ actions: [] }, { actions: [] }] });
+      expect(three).toMatchObject({ cancels: { left: 0, most: 2, days: 30 }, parts: [{ actions: [] }, { actions: [] }] });
       expect((await cancel(three.parts[0]!.id)).body).toEqual({ code: "cancel_limit" });
-      expect((await make(other)).cancelsLeft).toBe(2);
+      expect((await make(other)).cancels!.left).toBe(2);
       // Not paid yet costs nobody anything, and is not counted.
       const unpaid = await order(buyer, [await crate(farmer), 1]);
       expect((await cancel(only(unpaid).id)).status).toBe(204);
@@ -375,7 +375,8 @@ describe("cancelling (FC-048, 050, 051)", () => {
       await strict.skip(12);
       expect((await cancel(three.parts[0]!.id)).status).toBe(204);
       await strict.skip(31 * 24);
-      expect((await make()).cancelsLeft).toBe(2);
+      expect((await make()).cancels!.left).toBe(2);
+      expect((await buyer.post("/api/quote", { items: cart([await crate(farmer), 1]).items })).body.cancels).toEqual({ left: 2, most: 2, days: 30 });
       await strict.mustAddUp();
     } finally {
       await strict.close();

@@ -28,11 +28,37 @@ jobs:
         run: |
           npm run demo > demo.log 2>&1 &
           for _ in $(seq 90); do
-            curl --fail --silent http://localhost:3000/api/demo/people && exit 0
+            curl --fail --silent http://localhost:3000/api/health/ready && exit 0
             sleep 2
           done
           cat demo.log
           exit 1
+
+      - name: It survives a crash and a database that restarts, and a backup can be restored
+        run: |
+          well() {
+            for _ in $(seq 60); do
+              curl --fail --silent http://localhost:3000/api/health/ready && echo && return
+              sleep 1
+            done
+            cat demo.log
+            exit 1
+          }
+          docker compose restart database
+          well
+          pkill -KILL -f dist/server/src/main.js
+          sleep 1
+          well
+          npm run backup
+          pkill -TERM -f scripts/demo.mjs
+          sleep 3
+          npm run restore -- backups/*.dump
+          mv .env kept.env
+          if npm run demo; then exit 1; fi
+          test ! -e .env
+          mv kept.env .env
+          npm run demo > demo.log 2>&1 &
+          well
 
       - name: Tests
         run: |

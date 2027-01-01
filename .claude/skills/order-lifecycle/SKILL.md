@@ -9,19 +9,19 @@ One checkout makes one order with a **part for each seller**. Each part lives it
 
 ## States of a part
 
-Agreed for the mock. The code is `server/src/states.ts`, and `server/src/parts.ts` makes a change with its stock, money and notices. Change this table in the same commit.
+Agreed for the mock. The code is `server/src/states.ts`, the database has the same list in `part_moves` and refuses anything else, and `server/src/parts.ts` makes a change with its stock, money and notices. Change this table in the same commit.
 
 | State | Goes on when | If that never happens |
 | --- | --- | --- |
-| Awaiting payment | The provider confirms payment | Expires, and the stock goes back |
+| Awaiting payment | The provider confirms payment | The provider is asked once more. Then it expires, and the stock goes back |
 | Paid | The seller accepts | Cancelled and refunded; the seller is reminded first |
 | Accepted | The seller marks it ready | The buyer is told and may cancel. At a last deadline it is cancelled and refunded by itself |
 | Ready | Collected or delivered, with proof | The no-show rule below |
 | Fulfilled | The time to report a problem passes | Completes by itself |
-| Disputed | Somebody decides | Goes to a senior person. At a last deadline the default decision applies by itself |
+| Disputed | Somebody decides | Halfway it is urgent for staff, and the farmer is reminded to answer. At a last deadline the default decision applies by itself |
 | Completed, Cancelled, Expired | These are ends | |
 
-Payment and refund are recorded beside the state, not as states. "Cancelled" does not mean that the refund has arrived, and the page says which. A refund that fails has a deadline of its own.
+Payment and refund are recorded beside the state, not as states. "Cancelled" does not mean that the refund has arrived, and the page says which. A refund that fails is tried for ever, and staff see it.
 
 **No-show and default decision**, agreed by the owner for the mock. An attorney looks before real use:
 
@@ -29,6 +29,8 @@ Payment and refund are recorded beside the state, not as states. "Cancelled" doe
 - The buyer does not come, after a reminder and 24 hours: completed, and the seller is paid, because the food was kept for them.
 - Each says that the other was missing: disputed.
 - A dispute nobody decides in 7 days: the buyer is refunded, unless there is proof of the handover.
+- **Both sides are heard.** The farmer answers once, and both can read it. The buyer's code still works after a report. It proves the handover, and staff still decide.
+- **Cancelling is free until the seller accepts**, for 3 paid orders in 30 days, because FarmConnect pays the provider's fee each time. The buyer reads this before paying. An unpaid order does not count, nor does one that the seller is late with.
 
 **Cash** is not in the mock. If the owner allows it later, it has another beginning: Reserved, Accepted, Ready, then Fulfilled when both confirm the handover and the amount. Nothing waits for a provider, each step has a deadline, and it is for public pickup points only.
 
@@ -55,4 +57,4 @@ Payment and refund are recorded beside the state, not as states. "Cancelled" doe
 
 ## Jobs
 
-A job may run twice, stop halfway, or start late. It takes a small batch, locks what it takes, and is safe to repeat. Somebody is told when it has not run.
+A job may run twice, stop halfway, or start late. It takes a small batch, locks what it takes, and is safe to repeat. One that fails waits its turn, and does not hold back the others. Somebody is told when none has run: in the mock that is the staff page and `/api/health/ready`, and nobody is woken.

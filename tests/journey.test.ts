@@ -118,6 +118,14 @@ describe("paying", () => {
     expect((await ledgerOf(made.id)).filter((line) => line.startsWith("paid held"))).toHaveLength(1);
   });
 
+  test("the message comes again after it was paid: it is finished, and nothing is left to do", async () => {
+    const made = await paid(market, thandi, [await crate(nomsa), 1]);
+    const [{ id }] = await market.look("SELECT id FROM payments WHERE order_id = $1", [made.id]);
+    await market.running.payments.askAbout("00000000-0000-4000-8000-000000000001", id);
+    expect(only(await again(thandi, made.id))).toMatchObject({ state: "paid", refund: null });
+    expect((await again(thandi, made.id)).extraRefund).toBeNull();
+  });
+
   test("no message comes: we ask by ourselves", async () => {
     const made = await order(thandi, [await crate(nomsa), 1]);
     await pay(thandi, made.id, "pay_not_told");

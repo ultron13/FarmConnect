@@ -1,7 +1,8 @@
 # The mock
 
 A private demo of one journey, with invented people and pretend payments. It is
-not stable, not for real use, and published nowhere.
+built to behave like a system in real use, but it is not ready for real use, and
+it is published nowhere.
 
 A farmer lists tomatoes. A customer orders and pays with a pretend payment. The
 farmer accepts, the customer collects with a code, and the ledger balances.
@@ -21,7 +22,10 @@ stops the database, and `docker compose down --volumes` also empties it.
 
 Without Docker, use a PostgreSQL 16 or later that holds nothing else. Run the
 command once to get a `.env`, then set `OWN_DATABASE=1` and your administrator
-address in it.
+address in it, and put your database's address in the two others.
+
+Keep `.env`: the stored database has its passwords. To use another port for the
+database, change it in all four places in that file.
 
 It answers only on your own computer, so a phone on the same network cannot open
 it. There is no setting to change that.
@@ -32,24 +36,31 @@ it. There is no setting to change that.
 | --- | --- |
 | A late payment | Order, stay on the payment page, let 1 hour pass in another window, then pay |
 | A payment told twice, or never | Choose it on the payment page. "Never" takes about a minute |
-| A declined payment | Choose it, then pay again from My orders |
+| A payment of another amount | Choose it there, and look at To do as staff |
+| A bank that takes a payment back | Pay, go back to that payment page, and choose it. Staff decide |
 | The last crate | List one, and order it as both customers |
 | A farmer who does not answer | Pay, then let 1 day pass |
 | A no-show | Get it ready, let 1 day pass twice |
-| A dispute | Report a problem. Decide as staff, or let 7 days pass |
+| A dispute | Report a problem. Answer as the farmer, or enter the code. Decide as staff, or let 7 days pass |
+| Too many cancelled orders | Cancel three paid orders, and look at the fourth |
+| A crash | End the `main.js` process, or restart the database. The demo goes on |
 
 ## What is real and what is pretend
 
 | Built properly | Pretend | Not built |
 | --- | --- | --- |
-| Orders, stock and deadlines | The payment company, and its fee of 3% and R1 | Passwords and registration |
-| Who may see and do what, also in the database | SMS: messages appear on a page | Checks on sellers, certificates, tax status |
-| The ledger, refunds and payouts | Signing in: you choose a person | Delivery, home pickup, couriers |
-| Signed, repeated and lost payment messages | The clock, which you can push forward | Partial refunds, selling by weight |
-| | The pickup point and every person | Reviews, photos, recalls, other languages |
+| Orders, stock and deadlines | The payment company, and its fee of 3% and R1 | Passwords, registration, a second step for staff |
+| Who may see and change what, also in the database | SMS: messages appear on a page | Checks on sellers, certificates, tax status |
+| The ledger, refunds and payouts. One that fails is tried for ever, and staff see it | Signing in: you choose a person | Checks on listings, beyond a few words such as milk |
+| Payment messages: signed, repeated, lost, for another amount, or taking money back | The clock, which you can push forward | Delivery, home pickup, couriers |
+| Both sides of a dispute | The pickup point and every person | Partial refunds, appeals, selling by weight |
+| A daily comparison with the payment company, which stops payouts when it differs | | Recalls, reviews, photos, other languages |
+| A trail of what staff did and what was refused | | Different rights for different staff |
+| Health checks, one log line for each request, limits on requests | | Alerts that reach somebody, a place that collects the logs |
+| Backups that are proved by restoring them | | A schedule for backups, and a copy on another machine |
 
-It also has no limits on how often somebody may ask, no backups and no alerts.
-The commission of 10% is a setting and a guess, not a decision.
+One computer runs all of it, so when that computer stops, so does the mock. How
+many people it can serve was not measured. The commission of 10% is a guess.
 
 ## How it fits together
 
@@ -60,14 +71,28 @@ One NestJS application serves the pages and the API, with PostgreSQL behind it.
 | `shared/api.ts` | What the server answers and the pages read |
 | `server/src/states.ts` | The only changes an order can make |
 | `server/src/parts.ts` | One change with its history, stock, money and notices |
-| `server/src/payments.ts` | Money in, back and out |
+| `server/src/payments.ts` | Money in, back and out, and the comparison |
 | `server/src/worker.ts` | Deadlines, lost messages, refunds and payouts |
 | `server/src/provider.ts` | The interface to a payment provider, and the pretend one |
-| `server/migrations/` | The tables, and who may see which rows |
+| `server/migrations/` | The tables, who may see and change which rows, and the ledger |
 | `client/src/words.ts` | Every sentence on the screen |
+
+The server signs in to the database as two users. One answers people, and the
+other does what nobody does by hand: it believes the payment company, ends what
+is late, and sends money. Neither can write the ledger.
 
 A real payment provider replaces one class in `server/src/provider.ts`. It also
 needs its own signature check, a contract, and the legal answers in `CLAUDE.md`.
+
+## Look after it
+
+`http://localhost:3000/api/health/ready` answers 200 when the database answers
+and the jobs are being done, and 503 when not. Staff see the same on System.
+
+`npm run backup` writes to `backups/`, which is never committed, also while the
+demo runs. To put one back, stop the demo and run
+`npm run restore -- backups/NAME.dump`. It replaces everything, or nothing. Then
+everybody signs in again.
 
 ## Test it
 
