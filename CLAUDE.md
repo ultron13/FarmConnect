@@ -70,19 +70,33 @@ before starting, and update it in the same commit when a change makes it wrong.
 
 Both need only Node 22 or later, and run on every pull request with 22 and 24.
 
-## Not decided yet
+## Decided for the mock
 
-Do not present these as settled. Each needs the owner's answer.
+The owner decided these on 1 January 2027, **for a private mock with invented
+data**. They are not decisions for real use.
 
-- **First buyers:** consumers in one city collecting from pickup points is
-  proposed.
-- **Stack:** TypeScript, Node 24, NestJS as one application, PostgreSQL and an
-  installable React web app are proposed.
-- **Cash:** no cash in the first release is proposed. `order-lifecycle` has what it
-  would need.
-- **No-shows and undecided disputes:** `order-lifecycle` has a proposal.
-- **Payment provider:** it must be registered in South Africa and able to split
-  a payment between sellers.
+- **Nothing is published.** The mock runs on a person's own computer or behind a
+  sign-in, and every page says that it is a demo. It refuses to start in
+  production.
+- **Only what lies outside FarmConnect is pretend:** payments, SMS, maps and ID
+  checks. Orders, stock, permissions and the ledger are built properly.
+- **First buyers:** consumers in one invented city, two farmers, one pickup point.
+- **Stack:** TypeScript, Node 24, NestJS as one application, PostgreSQL, React.
+- **No cash.** One pretend online payment.
+- **Buyer does not collect:** the seller is paid, after a reminder and 24 hours.
+- **Dispute nobody settles in 7 days:** the buyer is refunded, unless the
+  collection code proves the handover.
+
+The 24 hours and 7 days are settings, and first guesses.
+
+## Before real use
+
+Each needs the owner's answer, and the legal ones an attorney's first.
+
+- The real city and the first sellers, and whether they need cash.
+- The no-show and dispute rules under consumer law, and who decides disputes.
+- Hosting, and a payment provider that is registered in South Africa and can
+  split a payment between sellers.
 
 Known faults, and what became of them, are listed in
 `.claude/skills/release-audit/findings.md`.

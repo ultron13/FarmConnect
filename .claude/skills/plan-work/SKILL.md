@@ -7,7 +7,7 @@ description: "Plan FarmConnect work as the product manager: cut scope, write or 
 
 `README.md` is a wish list for five markets at once. Planning here is mostly choosing what waits.
 
-- **One kind of buyer, one place, one way to pay, first.** Add the next when the first works for real people. The owner chooses which.
+- **One kind of buyer, one place, one way to pay, first.** Add the next when the first works for real people. For the mock the owner chose consumers, one invented city and a pretend online payment.
 - **A story names a person and a reason.** "As a farmer with no printer, I see tomorrow's orders on my phone, so that I pick only what is sold."
 - **Every story has its other side.** The buyer who does not arrive, the crate that is short, the farmer without signal.
 - **Acceptance criteria are tests.** A number, a refusal, a race with exactly one winner. If it cannot fail, it is not one.
@@ -20,7 +20,7 @@ description: "Plan FarmConnect work as the product manager: cut scope, write or 
 Each needs an answer from outside before it is planned in detail:
 
 - Wallet, escrow, credit and loans: legal advice and a registered partner
-- Cash at pickup: the owner's yes, and its own path in `order-lifecycle`
+- Cash at pickup: not in the mock; real sellers' needs, the owner's yes, and its own path in `order-lifecycle`
 - Casual couriers: a way to check them; see `marketplace-trust`
 - Government tenders: the law is being rewritten; see `sa-compliance`
 - Cold-chain and hospital supply: a logistics partner and food-safety audits

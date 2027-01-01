@@ -5,7 +5,7 @@ description: "Design, write or review a FarmConnect database table, constraint, 
 
 # Changing the schema
 
-PostgreSQL is proposed. The table list in `README.md` is a starting point: it has no order lines, sub-orders, ledger, payouts, refunds, consents or audit log, and those come first.
+The database is PostgreSQL. The table list in `README.md` is a starting point: it has no order lines, sub-orders, ledger, payouts, refunds, consents or audit log, and those come first.
 
 ## Every table
 

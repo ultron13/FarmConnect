@@ -5,7 +5,7 @@ description: "Choose, write, run or debug FarmConnect tests: unit, database, API
 
 # Testing
 
-Today the only suite is the one for the skills: `node --test scripts/check-skills.test.mjs`. Vitest and Playwright are proposed for the product. Add each command here when it works.
+Today the only suite is the one for the skills: `node --test scripts/check-skills.test.mjs`. The product uses Vitest and Playwright. Add each command here when it works.
 
 | Level | Is for |
 | --- | --- |

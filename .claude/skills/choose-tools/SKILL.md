@@ -5,7 +5,7 @@ description: "Decide as FarmConnect's architect: adopt, replace or refuse a fram
 
 # Choosing a tool
 
-The stack is **proposed, not agreed**: TypeScript throughout, Node 24, NestJS as one application, PostgreSQL, and an installable React web app. The owner decides.
+The owner chose the stack for the mock on 1 January 2027: TypeScript throughout, Node 24, NestJS as one application, PostgreSQL, and a React web app. Hosting and the payment provider are still open.
 
 ## Ask, in this order
 

@@ -9,7 +9,7 @@ One checkout makes one order with a **part for each seller**. Each part lives it
 
 ## States of a part
 
-Proposed. Change this table in the same commit as the code.
+Agreed for the mock. Change this table in the same commit as the code.
 
 | State | Goes on when | If that never happens |
 | --- | --- | --- |
@@ -23,14 +23,14 @@ Proposed. Change this table in the same commit as the code.
 
 Payment and refund are recorded beside the state, not as states. "Cancelled" does not mean that the refund has arrived, and the page says which. A refund that fails has a deadline of its own.
 
-**No-show and default decision**, proposed until the owner agrees and an attorney has looked:
+**No-show and default decision**, agreed by the owner for the mock. An attorney looks before real use:
 
 - The seller is not there, or has nothing to give: cancelled, with a full refund.
-- The buyer does not come, after a reminder: completed, and the seller is paid, because the food was kept for them.
+- The buyer does not come, after a reminder and 24 hours: completed, and the seller is paid, because the food was kept for them.
 - Each says that the other was missing: disputed.
-- A dispute nobody decides in time: the buyer is refunded, unless there is proof of the handover.
+- A dispute nobody decides in 7 days: the buyer is refunded, unless there is proof of the handover.
 
-**Cash**, if the owner allows it, has another beginning: Reserved, Accepted, Ready, then Fulfilled when both confirm the handover and the amount. Nothing waits for a provider, each step has a deadline, and it is for public pickup points only.
+**Cash** is not in the mock. If the owner allows it later, it has another beginning: Reserved, Accepted, Ready, then Fulfilled when both confirm the handover and the amount. Nothing waits for a provider, each step has a deadline, and it is for public pickup points only.
 
 ## What must stay true
 

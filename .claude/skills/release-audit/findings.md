@@ -32,8 +32,8 @@ Only weaknesses in documents belong here. One in a **running system** goes to th
 | FC-019 | Medium | Small sales may earn nothing after the cost of a payment | Open |
 | FC-020 | Medium | The README states plans as facts and never mentions the rules | Notice added; the text is unchanged |
 | FC-021 | Medium | The payment steps could lose a real payment | Changed |
-| FC-022 | Medium | Two order states had no ending, and the no-show rule was missing | Changed; the owner decides the rule |
-| FC-023 | Medium | Cash was allowed without a way through | Changed; the owner decides on cash |
+| FC-022 | Medium | Two order states had no ending, and the no-show rule was missing | Changed; rule agreed for the mock only |
+| FC-023 | Medium | Cash was allowed without a way through | Changed; no cash in the mock |
 | FC-024 | Medium | Paying and cancelling revealed a home address | Changed |
 | FC-025 | Medium | The exemption for unprocessed crops was missing | Changed; needs an attorney or health inspector |
 | FC-026 | Low | Two legal rows rested on weak sources | Changed |
