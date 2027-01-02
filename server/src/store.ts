@@ -43,6 +43,17 @@ export async function page<T extends Row>(
   return { items, next: rows.length > SIZE && last ? `${last[name!].getTime()}_${last.id}` : null };
 }
 
+/** One page of a list with a number of its own, the newest first. */
+export async function pageByLine<T extends Row>(
+  tx: Tx, sql: string, values: unknown[], line: string, after: number | null, size = SIZE,
+): Promise<Page<T>> {
+  const n = values.length;
+  const rows = await tx.rows<T>(
+    `${sql} AND ($${n + 1}::bigint IS NULL OR ${line} < $${n + 1}) ORDER BY ${line} DESC LIMIT ${size + 1}`, [...values, after]);
+  const name = line.split(".")[1]!;
+  return { items: rows.slice(0, size), next: rows.length > size ? String(rows[size - 1]![name]) : null };
+}
+
 /** What a stranger may see: for sale, in stock or not, and not past its date. */
 export const productsForSale = (tx: Tx, today: string, after: Cursor | null) =>
   page(tx, `${PRODUCT} WHERE p.listed AND p.sell_until >= $1`, [today], "p.created_at", "last", after);
@@ -74,13 +85,15 @@ export async function around(tx: Tx, parts: PartRow[]) {
     lines: group(await tx.rows("SELECT * FROM order_lines WHERE part_id = ANY($1) ORDER BY name, id", ids)),
     history: group(await tx.rows("SELECT * FROM order_history WHERE part_id = ANY($1) ORDER BY id", ids)),
     codes: group(await tx.rows("SELECT * FROM collection_codes WHERE part_id = ANY($1)", ids)),
+    onHold: new Set((await tx.rows("SELECT * FROM parts_on_hold($1) AS id", ids)).map((row) => row.id as string)),
     refunds: group(await tx.rows("SELECT part_id, state, tries FROM refunds WHERE part_id = ANY($1)", ids)),
     disputes: group(await tx.rows(
       "SELECT d.*, a.answer FROM disputes d LEFT JOIN dispute_answers a USING (part_id) WHERE part_id = ANY($1)", ids)),
   };
 }
 
-export const notify = (tx: Tx, personId: string, partId: string, key: string, at: Date) =>
+/** A message that no change brings: the jobs remind somebody. */
+export const remind = (tx: Tx, personId: string, partId: string, key: string, at: Date) =>
   tx.rows("INSERT INTO notices (person_id, part_id, notice_key, created_at) VALUES ($1, $2, $3, $4)",
     [personId, partId, key, at]);
 
@@ -90,9 +103,3 @@ export const ALERTS = ["message_for_unknown_payment", "message_with_wrong_amount
 export const audit = (tx: Tx, kind: string, detail: string, at: Date) =>
   tx.rows("INSERT INTO audit_events (person_id, kind, detail, created_at) VALUES ($1, $2, $3, $4)",
     [tx.personId, kind, detail, at]);
-
-export const addHistory = (
-  tx: Tx, partId: string, from: State | null, to: State, by: string, reason: string, at: Date,
-) => tx.rows(
-  `INSERT INTO order_history (part_id, from_state, to_state, by_kind, reason, created_at)
-   VALUES ($1, $2, $3, $4, $5, $6)`, [partId, from, to, by, reason, at]);

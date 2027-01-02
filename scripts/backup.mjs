@@ -15,6 +15,11 @@ mkdirSync("backups", { recursive: true, mode: 0o700 });
 
 const client = new pg.Client({ connectionString: admin.href });
 await client.connect();
+// One that was interrupted leaves its trial behind. Nobody is in it any more.
+const { rows: left } = await client.query(
+  `SELECT datname AS name FROM pg_database d WHERE datname ~ '^farmconnect_trial_[0-9a-f]{8}$'
+     AND NOT EXISTS (SELECT 1 FROM pg_stat_activity a WHERE a.datname = d.datname)`);
+for (const { name } of left) await client.query(`DROP DATABASE IF EXISTS ${name}`);
 try {
   // One moment in time for the copy and for the count, while people go on.
   await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");

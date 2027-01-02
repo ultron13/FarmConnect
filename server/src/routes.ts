@@ -19,10 +19,11 @@ import { Worker } from "./worker.js";
 // An unknown field is an error: nobody may think that a price or role they
 // sent was taken.
 // Nothing invisible, and something to read: a letter or a number.
+// U+2800 is an empty Braille cell, and some letters are drawn as nothing too.
 const words = (most: number) => z.string().trim().min(1).max(most)
-  .regex(/^[^\p{Cc}\p{Cf}\p{Co}\p{Cn}]*$/u).regex(/[\p{L}\p{N}]/u);
+  .regex(/^[^\p{Cc}\p{Cf}\p{Co}\p{Cn}\p{Default_Ignorable_Code_Point}\u2800]*$/u).regex(/[\p{L}\p{N}]/u);
 /** What a person tells us may have several lines. */
-const story = z.string().trim().min(1).max(500).regex(/^(?:[^\p{Cc}\p{Cf}\p{Co}\p{Cn}]|\n|\r)*$/u).regex(/[\p{L}\p{N}]/u);
+const story = z.string().trim().min(1).max(500).regex(/^(?:[^\p{Cc}\p{Cf}\p{Co}\p{Cn}\p{Default_Ignorable_Code_Point}\u2800]|[\n\r\u200d\ufe0f])*$/u).regex(/[\p{L}\p{N}]/u);
 const day = z.iso.date();
 const Product = z.strictObject({
   name: words(80), category: z.enum(["vegetables", "fruit", "hen_eggs"]), unit: words(40),
@@ -223,7 +224,7 @@ export class MarketRoutes {
   @Post("problems/:id") @HttpCode(204) @Access("staff")
   settle(@Asking() me: Person, @Param("id") id: string, @Body() body: unknown) {
     const { action, reason } = z.strictObject({ action: z.enum(PROBLEM_ACTIONS), reason: story }).parse(body);
-    return this.payments.settle(me.id, action === "seen" ? id : idOf(id), action, reason);
+    return this.payments.settle(me.id, ["seen", "explained", "compare"].includes(action) ? id : idOf(id), action, reason);
   }
 
   @Get("audit") @Access("staff")
@@ -233,7 +234,7 @@ export class MarketRoutes {
   payouts(@Asking() me: Person, @Query("after") after?: string) { return this.orders.payouts(me.id, cursorOf(after)); }
 
   @Get("notices") @Access("customer", "farmer", "staff")
-  notices(@Asking() me: Person) { return this.orders.notices(me.id); }
+  notices(@Asking() me: Person, @Query("after") after?: string) { return this.orders.notices(me.id, lineOf(after)); }
 }
 
 @Controller("api")

@@ -5,6 +5,7 @@ import { start, type Running } from "../server/src/app.js";
 import { readConfig } from "../server/src/config.js";
 import { migrate } from "../server/src/migrate.js";
 import { PEOPLE, seed } from "../server/src/seed.js";
+import { saveSettings } from "../server/src/settings.js";
 import { database, settings, type TestDatabase } from "./database.js";
 
 export class Market {
@@ -15,7 +16,9 @@ export class Market {
     await migrate(made.adminUrl, made.roles, made.passwords);
     await seed(made.adminUrl);
     // WORK_SECONDS 0: waiting work is done only when a test says so.
-    const running = await start(readConfig(settings(made, { WORK_SECONDS: "0", ...env })));
+    const config = readConfig(settings(made, { WORK_SECONDS: "0", ...env }));
+    await saveSettings(made.adminUrl, config);
+    const running = await start(config);
     return new Market(made, running);
   }
   async close(): Promise<void> {
@@ -76,7 +79,9 @@ export class Market {
                          WHERE p.state IN ('paid', 'reversed') AND y.state = 'paid'), 0)
              - coalesce((SELECT sum(y.received_cents) FROM payments y WHERE y.reversal IN ('open', 'loss')), 0)
              - coalesce((SELECT sum(t.amount_cents) FROM pretend_provider.transfers t WHERE t.request_key IN
-                 (SELECT id::text FROM refunds WHERE state = 'sent' UNION ALL SELECT id::text FROM payouts WHERE state = 'sent')), 0))::bigint AS cents`);
+                 (SELECT id::text FROM refunds WHERE state = 'sent' UNION ALL SELECT id::text FROM payouts WHERE state = 'sent')), 0)
+             + coalesce((SELECT sum(cents) FROM differences_explained WHERE ref NOT IN (SELECT id::text FROM payments
+                 UNION ALL SELECT id::text FROM refunds UNION ALL SELECT id::text FROM payouts)), 0))::bigint AS cents`);
     if (ledger.cents !== provider.cents) problems.push(`the provider has ${provider.cents}, and the ledger ${ledger.cents}`);
     if (problems.length) throw new Error(problems.join("; "));
   }
@@ -134,6 +139,12 @@ export async function pay(buyer: Caller, orderId: string, how = "pay"): Promise<
   const { body } = await buyer.post(`/api/orders/${orderId}/pay`);
   await buyer.post(`/api/pretend-provider/payments/${body.paymentId}`, { how });
   return body.paymentId;
+}
+/** The provider takes money for an order that has ended, because we could not close its page. */
+export async function unclosed(market: Market, work: () => Promise<unknown>): Promise<void> {
+  const { provider } = market.running;
+  provider.closePayment = (id) => provider.askPayment(id);
+  try { await work(); } finally { delete (provider as { closePayment?: unknown }).closePayment; }
 }
 export const again = async (buyer: Caller, id: string): Promise<OrderView> => (await buyer.get(`/api/orders/${id}`)).body;
 export const only = (made: OrderView): PartView => made.parts[0]!;

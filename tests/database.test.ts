@@ -4,9 +4,12 @@ import type { OrderView } from "../shared/api.js";
 import type { Db } from "../server/src/db.js";
 import { migrate } from "../server/src/migrate.js";
 import { move } from "../server/src/parts.js";
-import { readConfig } from "../server/src/config.js";
+import { known } from "../client/src/words.js";
 import { PEOPLE, seed } from "../server/src/seed.js";
 import { MOVES } from "../server/src/states.js";
+import { start } from "../server/src/app.js";
+import { readConfig } from "../server/src/config.js";
+import { saveSettings } from "../server/src/settings.js";
 import { database, settings } from "./database.js";
 import { again, crate, Market, only, order, paid, type Caller } from "./helpers.js";
 
@@ -18,7 +21,7 @@ const T = PEOPLE.thandi.id, P = PEOPLE.pieter.id, N = PEOPLE.greenhill.id, Y = P
 const ask = (db: Db, who: string | null, sql: string, values: unknown[] = []) => db.as(who, (tx) => tx.rows(sql, values));
 const app = (who: string | null, sql: string, values: unknown[] = []) => ask(market.running.db, who, sql, values);
 const jobs = (who: string | null, sql: string, values: unknown[] = []) => ask(market.running.jobs, who, sql, values);
-const REFUSED = /row-level security|permission denied|may not|not due|does not add up|without the code|only the jobs|violates|does not match|does not change/;
+const REFUSED = /row-level security|null value|permission denied|may not|not due|does not add up|without the code|only the jobs|violates|does not match|does not change/;
 /** Refused out loud, or changing nothing at all. */
 const nothing = async (work: Promise<unknown[]>) => {
   const rows = await work.catch((error: Error) => { expect(error.message).toMatch(REFUSED); return []; });
@@ -189,17 +192,17 @@ describe("writing: each side only its own facts", () => {
 
   test("nobody writes the ledger, and nobody changes what has happened", async () => {
     for (const [name, db] of [["app", app], ["jobs", jobs]] as const) {
-      for (const table of ["ledger_entries", "ledger_lines", "order_history", "stock_movements", "notices", "audit_events", "dispute_answers", "reconciliations"]) {
-        const tries = [`DELETE FROM ${table}`, `UPDATE ${table} SET created_at = now()`, ...(table.startsWith("ledger") ? [`INSERT INTO ${table} (created_at) VALUES (now())`] : [])];
+      for (const table of ["ledger_entries", "ledger_lines", "order_history", "stock_movements", "notices", "audit_events", "dispute_answers", "reconciliations", "refunds", "payouts", "settings", "differences_explained"]) {
+        const tries = [`DELETE FROM ${table}`, `UPDATE ${table} SET ${table === "settings" ? "pay_hours = 1" : "created_at = now()"}`, ...(table.startsWith("ledger") ? [`INSERT INTO ${table} (created_at) VALUES (now())`] : [])];
         for (const sql of tries) await expect(db(L, sql), `${name}: ${sql}`).rejects.toThrow(/permission denied/);
       }
     }
-    await expect(app(L, "SELECT post('x', $1, $1, now(), '{held,provider}', '{1,-1}', NULL)", [randomUUID()])).rejects.toThrow(/permission denied/);
+    await expect(app(L, "SELECT post('x', $1, 1, $1, now(), '{held,provider}', '{1,-1}', NULL)", [randomUUID()])).rejects.toThrow(/permission denied/);
   });
 
   test("an entry that does not balance is refused, even from the administrator", async () => {
-    await expect(market.look("SELECT post('x', $1, $2, now(), '{held,provider}', '{100,-99}', NULL)", [randomUUID(), made.paid.id])).rejects.toThrow(/does not balance/);
-    await expect(market.look("SELECT post('x', $1, $2, now(), '{held}', '{100}', NULL)", [randomUUID(), made.paid.id])).rejects.toThrow(/does not balance/);
+    await expect(market.look("SELECT post('x', $1, 1, $2, now(), '{held,provider}', '{100,-99}', NULL)", [randomUUID(), made.paid.id])).rejects.toThrow(/does not balance/);
+    await expect(market.look("SELECT post('x', $1, 1, $2, now(), '{held}', '{100}', NULL)", [randomUUID(), made.paid.id])).rejects.toThrow(/does not balance/);
   });
 
   test("nobody writes in another's name, or to a stranger", async () => {
@@ -217,20 +220,23 @@ describe("writing: each side only its own facts", () => {
 
   test("an order that does not add up is refused", async () => {
     const product = await crate(nomsa);
-    const tryOrder = (total: number, part: number, price: number, take = true) => market.running.db.as(T, async (tx) => {
+    const tryOrder = (total: number, part: number, price: number, take = true, commission = Math.floor(part / 10 + 0.5), name = product.name) => market.running.db.as(T, async (tx) => {
       const [orderId, partId, lineId] = [randomUUID(), randomUUID(), randomUUID()];
       await tx.rows(`INSERT INTO orders (id, buyer_id, request_key, request_hash, pickup_point_id, total_cents, created_at)
         SELECT $1::uuid, $2, $1::text, 'h', id, $3, now() FROM pickup_points`, [orderId, T, total]);
-      await tx.rows(`INSERT INTO order_parts (id, order_id, buyer_id, seller_id, state, total_cents, commission_cents, deadline_at, created_at)
-        VALUES ($1, $2, $3, $4, 'awaiting_payment', $5, 0, now() + interval '1 hour', now())`, [partId, orderId, T, N, part]);
+      await tx.rows(`INSERT INTO order_parts (id, order_id, buyer_id, seller_id, state, total_cents, commission_cents, created_at)
+        VALUES ($1, $2, $3, $4, 'awaiting_payment', $5, $6, now())`, [partId, orderId, T, N, part, commission]);
       await tx.rows(`INSERT INTO order_lines (id, part_id, buyer_id, seller_id, product_id, name, unit, price_cents, quantity, total_cents, vat_treatment, harvested_on, created_at)
-        VALUES ($1, $2, $3, $4, $5, 'x', 'x', $6, 1, $6, 'seller_not_registered', '2026-12-31', now())`, [lineId, partId, T, N, product.id, price]);
-      if (take) await tx.rows("SELECT take_stock($1, '2026-12-31', now())", [lineId]);
+        VALUES ($1, $2, $3, $4, $5, $7, $8, $6, 1, $6, 'seller_not_registered', $9, now())`, [lineId, partId, T, N, product.id, price, name, product.unit, product.harvestedOn]);
+      if (take) await tx.rows("SELECT take_stock($1)", [lineId]);
     });
     await expect(tryOrder(1, 1, 1)).rejects.toThrow(/does not add up/);
     await expect(tryOrder(8000, 1, 8000)).rejects.toThrow(/does not add up/);
     await expect(tryOrder(1, 8000, 8000)).rejects.toThrow(/does not add up/);
     await expect(tryOrder(8000, 8000, 8000, false)).rejects.toThrow(/does not add up/);
+    // The farmer would get nothing, or have sold something else.
+    await expect(tryOrder(8000, 8000, 8000, true, 8000)).rejects.toThrow(/commission does not add up/);
+    await expect(tryOrder(8000, 8000, 8000, true, 800, "Gold")).rejects.toThrow(/does not add up/);
     await tryOrder(8000, 8000, 8000);
   });
 
@@ -240,13 +246,14 @@ describe("writing: each side only its own facts", () => {
     const tryCode = async (who: string) => (await app(who, "SELECT try_code($1, $2, now(), 5, '15 minutes') AS a", [ready, code]))[0]!.a;
     for (const who of [Y, T, P, L]) expect(await tryCode(who)).toBe("not_now");
     for (const who of [Y, P]) {
-      await expect(app(who, "SELECT return_stock($1, false, now())", [only(made.cancelled).id])).rejects.toThrow(/cannot be returned/);
-      expect((await app(who, "SELECT payment_of_part($1) AS id", [only(made.paid).id]))[0]!.id).toBeNull();
+      expect(await app(who, "SELECT parts_on_hold($1)", [[only(made.paid).id]])).toEqual([]);
+      expect(await app(who, "SELECT * FROM names_of($1)", [[T]])).toEqual([]);
+      expect(await app(who, "SELECT * FROM ledger_accounts()")).toEqual([]);
     }
     const [line] = await market.look("SELECT id FROM order_lines WHERE part_id = $1", [only(made.paid).id]);
-    expect((await app(P, "SELECT take_stock($1, '2026-12-31', now()) AS ok", [line.id]))[0]!.ok).toBe(false);
-    for (const who of [T, N, null]) expect(await app(who, "SELECT * FROM money_problems(0)")).toEqual([]);
-    for (const sql of ["SELECT work_to_do(now())", "SELECT our_money()", "SELECT payment_buyer(gen_random_uuid())"]) {
+    expect((await app(P, "SELECT take_stock($1) AS ok", [line.id]))[0]!.ok).toBe(false);
+    for (const who of [T, N, null]) expect(await app(who, "SELECT * FROM money_problems(0, now())")).toEqual([]);
+    for (const sql of ["SELECT work_to_do(now())", "SELECT our_money()", "SELECT payment_buyer(gen_random_uuid())", "SELECT movement_of('payment', gen_random_uuid())", "SELECT must_wait('payout', gen_random_uuid())"]) {
       await expect(app(L, sql)).rejects.toThrow(/permission denied/);
     }
     for (const sql of ["SELECT session_person('x')", "SELECT try_code(gen_random_uuid(), 'x', now(), 1, '1 minute')", "SELECT demo_people()"]) {
@@ -255,11 +262,107 @@ describe("writing: each side only its own facts", () => {
   });
 
   test("the change itself refuses whoever is not the seller, the buyer or staff", async () => {
-    const config = readConfig(settings(market.database));
     const tries = [["seller_accepted", "seller", T], ["buyer_cancelled", "buyer", N]] as const;
     for (const [name, by, who] of tries) {
-      await expect(market.running.db.as(who, (tx) => move(tx, config, new Date(), only(made.paid).id, name, by))).rejects.toThrow("not_possible_now");
+      await expect(market.running.db.as(who, (tx) => move(tx, only(made.paid).id, name, by))).rejects.toThrow("not_possible_now");
     }
+  });
+});
+
+describe("what belongs to a change is done with it (FC-037)", () => {
+  const own = () => paid(market, thandi, [crates[taken++]!, 1]);
+  let crates: Awaited<ReturnType<typeof crate>>[], taken = 0;
+  beforeAll(async () => { crates = await Promise.all(Array.from({ length: 6 }, () => crate(nomsa))); });
+  const facts = async (id: string) => (await market.look(
+    `SELECT state, extract(epoch FROM deadline_at - moved_at)::int / 3600 AS hours,
+       (SELECT count(*)::int FROM refunds WHERE part_id = p.id) AS refunds, (SELECT count(*)::int FROM payouts WHERE part_id = p.id) AS payouts,
+       (SELECT array_agg(reason ORDER BY id) FROM order_history WHERE part_id = p.id) AS history,
+       (SELECT count(*)::int FROM collection_codes WHERE part_id = p.id) AS codes FROM order_parts p WHERE id = $1`, [id]))[0];
+
+  test("a farmer who cancels by hand cannot leave out the refund, the history or the stock", async () => {
+    const made = await own(), part = only(made).id;
+    await app(N, "UPDATE order_parts SET state = 'cancelled' WHERE id = $1", [part]);
+    expect(await facts(part)).toEqual({ state: "cancelled", hours: null, refunds: 1, payouts: 0, codes: 0, history: ["ordered", "payment_confirmed", "seller_cancelled"] });
+    expect(await market.look("SELECT p.available, p.listed FROM products p JOIN order_lines l ON l.product_id = p.id WHERE l.part_id = $1", [part])).toEqual([{ available: 10, listed: false }]);
+  });
+
+  test("nobody chooses a deadline, and the code comes with the acceptance", async () => {
+    const part = only(await own()).id;
+    await expect(app(N, "UPDATE order_parts SET state = 'accepted', deadline_at = now() + interval '9 years' WHERE id = $1", [part])).rejects.toThrow(/permission denied/);
+    await app(N, "UPDATE order_parts SET state = 'accepted' WHERE id = $1", [part]);
+    expect(await facts(part)).toMatchObject({ state: "accepted", hours: 48, codes: 1 });
+    await app(N, "UPDATE order_parts SET state = 'ready' WHERE id = $1", [part]);
+    expect(await facts(part)).toMatchObject({ hours: 48 });
+    await expect(app(T, "UPDATE order_parts SET state = 'disputed', deadline_at = now() WHERE id = $1", [part])).rejects.toThrow(/permission denied/);
+    await expect(app(T, "UPDATE order_parts SET state = 'disputed' WHERE id = $1", [part])).rejects.toThrow(/without its reason/);
+    await thandi.post(`/api/parts/${part}/report`, { reason: "x" });
+    expect(await facts(part)).toMatchObject({ state: "disputed", hours: 168 });
+    await expect(app(L, "UPDATE order_parts SET state = 'completed' WHERE id = $1", [part])).rejects.toThrow(/without its decision/);
+  });
+
+  test("a buyer who was not kept waiting cannot say that they were", async () => {
+    const part = only(await own()).id;
+    await app(T, "UPDATE order_parts SET state = 'cancelled' WHERE id = $1", [part]);
+    expect((await facts(part)).history).toContain("buyer_cancelled");
+    const other = only(await own()).id;
+    await app(N, "UPDATE order_parts SET state = 'accepted' WHERE id = $1", [other]);
+    await expect(app(T, "UPDATE order_parts SET state = 'cancelled' WHERE id = $1", [other])).rejects.toThrow(/may not move/);
+  });
+
+  test("staff cannot stop an order that was paid, or say that the bank took it back", async () => {
+    const made = await own();
+    await expect(app(L, "UPDATE order_parts SET state = 'cancelled' WHERE id = $1", [only(made).id])).rejects.toThrow(/may not stop an order that was paid/);
+    await nothing(app(L, "UPDATE payments SET reversal = 'open', reversal_at = now() WHERE order_id = $1 RETURNING 1", [made.id]));
+  });
+
+  test("the jobs cannot call an order paid without a payment", async () => {
+    await expect(jobs(T, "UPDATE order_parts SET state = 'paid' WHERE id = $1", [only(made.unpaid).id])).rejects.toThrow(/without a payment/);
+  });
+
+  test("no false message, history, decision or alert, and nobody reads another's request", async () => {
+    const part = only(made.paid).id;
+    for (const [db, who] of [[app, T], [app, N], [app, L], [jobs, T]] as const) {
+      await nothing(db(who, "INSERT INTO notices (person_id, part_id, notice_key, created_at) VALUES ($1, $2, 'decided_for_seller.seller', now()) RETURNING 1", [N, part]));
+      await nothing(db(who, "INSERT INTO order_history (part_id, from_state, to_state, by_kind, reason, created_at) VALUES ($1, 'awaiting_payment', 'paid', 'system', 'payment_confirmed', now()) RETURNING 1", [part]));
+    }
+    const event = (db: typeof app, who: string, kind: string, by: string) =>
+      nothing(db(who, "INSERT INTO audit_events (person_id, kind, detail, created_at) VALUES ($1, $2, 'x', now())", [by, kind]));
+    for (const who of [T, N]) await event(app, who, "staff_loss", who);
+    await event(app, T, "role_refused", P);
+    await event(app, L, "message_for_unknown_payment", L);
+    await event(jobs, T, "staff_loss", T);
+    await market.look("INSERT INTO audit_events (kind, detail, created_at) VALUES ('message_for_unknown_payment', 'x', now())");
+    const [alert] = await market.look("SELECT max(id) AS id FROM audit_events");
+    for (const who of [T, N]) await nothing(app(who, "INSERT INTO alerts_seen (event_id, person_id, note, created_at) VALUES ($1, $2, 'x', now()) RETURNING 1", [alert.id, who]));
+    const product = await crate(nomsa);
+    await nomsa.post(`/api/my/products/${product.id}/stock`, { version: 1, available: 3, reason: "x" }, { "idempotency-key": randomUUID() });
+    expect((await app(N, "SELECT 1 FROM done_requests")).length).toBe(1);
+    expect(await app(Y, "SELECT 1 FROM done_requests")).toEqual([]);
+  });
+
+  test("only staff settle a payment outside, and never one in rand", async () => {
+    for (const who of [T, L]) {
+      await nothing(app(who, "UPDATE payments SET state = 'failed', outside_at = now() WHERE order_id = $1 RETURNING 1", [made.paid.id]));
+      await nothing(app(who, "UPDATE payments SET outside_at = now() WHERE id = $1 RETURNING 1", [paymentId]));
+    }
+  });
+
+  test("staff accept only a difference that was found", async () => {
+    await expect(app(L, "INSERT INTO differences_explained (what, ref, cents, person_id, note, created_at) VALUES ('payout', 'x', 1, $1, 'x', now())", [L])).rejects.toThrow(/does not add up/);
+  });
+
+  test("nobody waits for ever for a lock or an answer", async () => {
+    for (const db of [app, jobs]) {
+      const [row] = await db(null, "SELECT current_setting('lock_timeout') AS l, current_setting('statement_timeout') AS s, current_setting('idle_in_transaction_session_timeout') AS i");
+      expect(row).toEqual({ l: "5s", s: "15s", i: "30s" });
+    }
+  });
+
+  test("every message that a change brings has a sentence", async () => {
+    const rows = await market.look("SELECT DISTINCT name || '.' || who AS key FROM part_moves, unnest(tells) AS who");
+    expect(rows.length).toBeGreaterThan(15);
+    const more = ["reminder_paid.seller", "reminder_accepted.buyer", "reminder_accepted.seller", "reminder_ready.buyer", "reminder_disputed.seller", "payment_on_hold.seller", "payment_is_back.seller"];
+    expect([...rows.map((row) => row.key), ...more].filter((key) => !known(`notice.${key}`))).toEqual([]);
   });
 });
 
@@ -319,9 +422,36 @@ test("a database from before the audit is brought up to date, with its money int
       INSERT INTO ledger_lines (entry_id, account, amount_cents, created_at) VALUES ('${e}', 'provider', 7660, now()), ('${e}', 'provider_fee', 340, now()), ('${e}', 'held', -8000, now());
       COMMIT;
       INSERT INTO refunds (id, payment_id, order_id, buyer_id, part_id, amount_cents, state, tries, next_try_at, created_at) VALUES ('${r}', '${y}', '${o}', '${T}', '${p}', 8000, 'stuck', 5, now(), now());`);
+    // An order with a held payment and another one begun beside it, and a payout that was sent.
+    const [o2, p2, held, second, o3, p3, sent] = Array.from({ length: 7 }, () => randomUUID());
+    await client.query(`
+      INSERT INTO orders SELECT '${o2}', '${T}', 'k2', 'h', id, 8000, now() FROM pickup_points;
+      INSERT INTO order_parts (id, order_id, buyer_id, seller_id, state, total_cents, commission_cents, created_at) VALUES ('${p2}', '${o2}', '${T}', '${N}', 'expired', 8000, 800, now());
+      INSERT INTO payments (id, order_id, buyer_id, amount_cents, currency, state, asked_at, created_at) VALUES
+        ('${held}', '${o2}', '${T}', 8000, 'ZAR', 'held', now(), now()), ('${second}', '${o2}', '${T}', 8000, 'ZAR', 'waiting', now(), now());
+      INSERT INTO pretend_provider.payments (id, amount_cents, currency, state, fee_cents) VALUES ('${held}', 7900, 'ZAR', 'paid', 337), ('${y}', 8000, 'ZAR', 'paid', 340);
+      INSERT INTO orders SELECT '${o3}', '${T}', 'k3', 'h', id, 8000, now() FROM pickup_points;
+      INSERT INTO order_parts (id, order_id, buyer_id, seller_id, state, total_cents, commission_cents, created_at) VALUES ('${p3}', '${o3}', '${T}', '${N}', 'completed', 8000, 800, now());
+      INSERT INTO payouts (id, order_id, part_id, seller_id, amount_cents, state, next_try_at, created_at) VALUES ('${sent}', '${o3}', '${p3}', '${N}', 7200, 'sent', now(), '2026-12-01');
+      INSERT INTO pretend_provider.transfers VALUES ('${sent}', 'payout', 7200, now());`);
     await migrate(old.adminUrl, old.roles, old.passwords);
-    expect((await client.query("SELECT received_cents::int, fee_cents::int FROM payments")).rows).toEqual([{ received_cents: 8000, fee_cents: 340 }]);
+    expect((await client.query("SELECT received_cents::int, fee_cents::int FROM payments WHERE id = $1", [y])).rows).toEqual([{ received_cents: 8000, fee_cents: 340 }]);
+    expect((await client.query("SELECT state FROM payments WHERE id = $1", [second])).rows).toEqual([{ state: "failed" }]);
+    expect((await client.query("SELECT sent_at = created_at AS same FROM payouts")).rows).toEqual([{ same: true }]);
     expect((await client.query("SELECT state, tries FROM refunds")).rows).toEqual([{ state: "requested", tries: 5 }]);
+    // And the server goes on from there: the held payment goes back whole.
+    const config = readConfig(settings(old, { WORK_SECONDS: "0" }));
+    await saveSettings(old.adminUrl, config);
+    const running = await start(config);
+    try {
+      await running.worker.work();
+      expect((await client.query("SELECT state, received_cents::int FROM payments WHERE id = $1", [held])).rows).toEqual([{ state: "held", received_cents: 7900 }]);
+      await running.clock.skip(49);
+      await running.worker.work();
+      expect((await client.query("SELECT amount_cents::int, state FROM refunds WHERE payment_id = $1", [held])).rows).toEqual([{ amount_cents: 7900, state: "sent" }]);
+    } finally {
+      await running.stop();
+    }
     await client.end();
   } finally {
     await old.drop();

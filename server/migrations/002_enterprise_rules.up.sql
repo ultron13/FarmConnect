@@ -28,6 +28,10 @@ UPDATE payments p SET received_cents = amount_cents, paid_at = created_at, fee_c
   (SELECT l.amount_cents FROM ledger_entries e JOIN ledger_lines l ON l.entry_id = e.id
    WHERE e.event_key = 'paid:' || p.id AND l.account = 'provider_fee'), 0) WHERE state = 'paid';
 UPDATE payments SET hold_ends_at = created_at WHERE state = 'held';
+-- A payment begun beside a held one: only one may be open. If its money comes
+-- after all, the comparison with the provider finds it and gives it back.
+UPDATE payments y SET state = 'failed' WHERE state = 'waiting'
+  AND EXISTS (SELECT 1 FROM payments h WHERE h.order_id = y.order_id AND h.state = 'held');
 SET ROLE {{owner}};
 ALTER TABLE payments
   ADD CHECK (state <> 'paid' OR (received_cents IS NOT NULL AND paid_at IS NOT NULL)),

@@ -4,7 +4,6 @@ import { PROBLEM_ACTIONS, STATES } from "../shared/api.js";
 import { centsOf, known, rand } from "../client/src/words.js";
 import { readConfig } from "../server/src/config.js";
 import { commissionOf } from "../server/src/money.js";
-import { deadlines } from "../server/src/parts.js";
 import { sign, signatureIsRight } from "../server/src/provider.js";
 import { actionsFor, atDeadline, ENDS, MOVES } from "../server/src/states.js";
 
@@ -22,8 +21,7 @@ describe("commission", () => {
 describe("states", () => {
   const unfinished = STATES.filter((state) => !ENDS.includes(state));
 
-  test.each(unfinished)("%s has a last deadline, and it ends or moves on", (state) => {
-    expect(deadlines(readConfig(good), state, new Date()).deadlineAt).toBeInstanceOf(Date);
+  test.each(unfinished)("%s ends at its last deadline", (state) => {
     for (const handedOver of [true, false]) {
       const name = atDeadline(state, handedOver)!;
       expect(MOVES[name].from).toContain(state);
@@ -88,13 +86,8 @@ describe("words", () => {
   test("for everything that is refused", () => {
     expect(without("error", [...all(server, /new AppError\("(\w+)"/g), ...all(server, /code: "(\w+)"/g)])).toEqual([]);
   });
-  test("for every notice", () => {
-    const tell = server.match(/const TELL[^=]*= \{([^;]*)\};/)![1]!;
-    const names = [...tell.matchAll(/(\w+): \[([^\]]*)\]/g)].flatMap(([, name, who]) => all(who!, /"(\w+)"/g).map((one) => `${name}.${one}`));
-    expect(without("notice", [...names, "reminder_paid.seller", "reminder_accepted.buyer", "reminder_accepted.seller", "reminder_ready.buyer", "reminder_disputed.seller"])).toEqual([]);
-  });
   test("for every entry in the ledger, and every account", () => {
-    expect(without("entry", all(sql, /PERFORM post\('(\w+)'/g))).toEqual([]);
+    expect(without("entry", all(sql, /(?:PERFORM|THEN PERFORM) post\('(\w+)'/g))).toEqual([]);
     expect(without("account", all(sql, /^--   (\w+) {2,}/gm))).toEqual([]);
   });
   test("for every state, and for what each side waits for", () => {

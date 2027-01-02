@@ -6,17 +6,21 @@ import { onDay, rand, t } from "./words";
 
 /** The key goes with what is in the basket, and outlives a lost connection. */
 interface Item { productId: string; quantity: number; name: string }
-interface Basket { key: string; items: Item[] }
-const EMPTY: Basket = { key: "", items: [] };
+interface Basket { person: string; key: string; items: Item[] }
 const KEPT = "basket";
 const wanted = (items: Item[]) => items.map(({ productId, quantity }) => ({ productId, quantity }));
 
-function useBasket(): [Basket, (items: Item[]) => void] {
+/** Kept for one person: whoever is next in this window begins with an empty one. */
+function useBasket(person: string): [Basket, (items: Item[]) => void] {
   const [basket, setBasket] = useState<Basket>(() => {
-    try { return JSON.parse(sessionStorage.getItem(KEPT) ?? "") as Basket; } catch { return EMPTY; }
+    const empty = { person, key: "", items: [] };
+    try {
+      const kept = JSON.parse(sessionStorage.getItem(KEPT) ?? "") as Basket;
+      return kept.person === person ? kept : empty;
+    } catch { return empty; }
   });
   return [basket, (items) => {
-    const next = { key: crypto.randomUUID(), items };
+    const next = { person, key: crypto.randomUUID(), items };
     try { sessionStorage.setItem(KEPT, JSON.stringify(next)); } catch { /* It then lives as long as the page. */ }
     setBasket(next);
   }];
@@ -32,9 +36,9 @@ const cancelRule = ({ left, most, days }: Cancels) =>
   t(left > 0 ? "cancel.rule" : "cancel.none", { left, most, days });
 
 /** `ordered` shows My orders, with what went wrong after the order was made. */
-export function Market({ ordered }: { ordered(problem?: string): void }) {
+export function Market({ person, ordered }: { person: string; ordered(problem?: string): void }) {
   const products = usePages<ProductView>("products");
-  const [basket, setBasket] = useBasket();
+  const [basket, setBasket] = useBasket(person);
   const { busy, problem, run } = useDo();
   const [quote, setQuote] = useState<Quote>();
   const [quoteProblem, setQuoteProblem] = useState<string>();

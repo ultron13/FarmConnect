@@ -22,6 +22,8 @@ export interface Config {
   /** Paid orders a buyer may cancel before the farmer accepts, in so many days. */
   cancelLimit: number;
   cancelDays: number;
+  /** Orders a buyer may have that are not paid yet. Each keeps food off the market. */
+  unpaidLimit: number;
   /** What one person, or one stranger's address, may ask in a minute. */
   requestsPerMinute: number;
   /** Seconds between two looks at the waiting work. 0: only when asked. */
@@ -67,6 +69,7 @@ export function readConfig(env: NodeJS.ProcessEnv): Config {
     holdHours: number("HOLD_HOURS", 48),
     cancelLimit: number("CANCEL_LIMIT", 3, 0),
     cancelDays: number("CANCEL_DAYS", 30),
+    unpaidLimit: number("UNPAID_LIMIT", 2),
     requestsPerMinute: number("REQUESTS_PER_MINUTE", 300, 10),
     workSeconds: number("WORK_SECONDS", 2, 0),
     logRequests: number("LOG_REQUESTS", 1, 0) > 0,

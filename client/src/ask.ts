@@ -97,6 +97,9 @@ export function useDo(): { busy: boolean; problem: string | undefined; run(work:
   return { busy, problem, run };
 }
 
+/** Where a screen reader goes on when the whole page changed. */
+export const focusMain = (): void => { setTimeout(() => document.getElementById("main")?.focus()); };
+
 /**
  * A button that disappears takes the keyboard's place with it. Names the ids
  * that may take over; the first one that can be used gets the focus.

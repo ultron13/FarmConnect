@@ -1,7 +1,9 @@
 // npm run restore -- backups/NAME.dump: puts a backup back, all of it or nothing.
 // Whatever the demo's database holds now is replaced. Stop the demo first.
+// A backup from an older version may be put back: the demo then brings it up to date.
 
-import { createReadStream, existsSync } from "node:fs";
+import { createReadStream, createWriteStream, existsSync, rmSync } from "node:fs";
+import { Readable } from "node:stream";
 import pg from "pg";
 import { admin, tool } from "./database.mjs";
 
@@ -21,7 +23,22 @@ try {
 } finally {
   await client.end();
 }
-await tool("pg_restore", ["--clean", "--if-exists", "--exit-on-error", "--single-transaction", `--dbname=${database}`], database,
-  { input: createReadStream(file) }).then(
-  () => console.log("Restored. Start the demo again with npm run demo: it also brings an older backup up to date."),
-  (error) => stop(`Nothing was changed. ${error.message}`));
+
+// Read to its end before anything is removed: a damaged file must change nothing.
+const script = `${file}.sql`;
+async function* removedAndMadeAgain() {
+  // Newer tables too, which an older backup does not know.
+  yield "SET client_min_messages = warning;\nDROP SCHEMA IF EXISTS farmconnect, pretend_provider CASCADE;\nDROP TABLE IF EXISTS public.migrations;\n";
+  yield* createReadStream(script);
+}
+try {
+  await tool("pg_restore", ["--file=-"], database, { input: createReadStream(file), output: createWriteStream(script, { mode: 0o600 }) });
+  await tool("psql", ["--no-psqlrc", "--quiet", "--single-transaction", "--set=ON_ERROR_STOP=1", "--set=VERBOSITY=terse"], database,
+    { input: Readable.from(removedAndMadeAgain()) });
+  console.log("Restored. Start the demo again with npm run demo: it also brings an older backup up to date.");
+} catch (error) {
+  console.error(`Nothing was changed. ${error.message}`);
+  process.exitCode = 1;
+} finally {
+  rmSync(script, { force: true });
+}

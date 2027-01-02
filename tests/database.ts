@@ -31,5 +31,5 @@ export async function database(): Promise<TestDatabase> {
 /** What both the tests and the browser tests start the server with. */
 export const settings = (made: TestDatabase, change: Record<string, string> = {}): Record<string, string> => ({
   DATABASE_URL: made.appUrl, WORKER_DATABASE_URL: made.workerUrl, PRETEND_PROVIDER_SECRET: SECRET, PORT: "0",
-  LOG_REQUESTS: "0", REQUESTS_PER_MINUTE: "1000000", CANCEL_LIMIT: "1000000", ...change,
+  LOG_REQUESTS: "0", REQUESTS_PER_MINUTE: "1000000", CANCEL_LIMIT: "1000000", UNPAID_LIMIT: "1000000", ...change,
 });

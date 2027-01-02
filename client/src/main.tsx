@@ -1,7 +1,7 @@
-import { StrictMode, useCallback, useEffect, useState, type ReactNode } from "react";
+import { StrictMode, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import type { Me, NoticeView, Person, PretendPayment } from "../../shared/api";
-import { ask, Refused, sentence, useAsk, useDo } from "./ask";
+import { ask, focusMain, Refused, sentence, useAsk, useDo, usePages } from "./ask";
 import { Market, MyOrders } from "./buyer";
 import { Press, Problem, Shown } from "./parts";
 import { Parts, Payouts, Produce } from "./seller";
@@ -46,13 +46,13 @@ function FarmConnect() {
 function Choose({ chosen }: { chosen(): Promise<void> }) {
   const people = useAsk<Person[]>("demo/people");
   const { busy, problem, run } = useDo();
-  return <main className="choose">
+  return <main id="main" tabIndex={-1} className="choose">
     <h1>FarmConnect</h1>
     <h2>{t("demo.who")}</h2>
     <p>{t("demo.who.why")}</p>
     <Problem text={problem} />
     <Shown from={people} empty="loading">{(items) => <ul>{items.map((person) => <li key={person.id}>
-      <button disabled={busy} onClick={() => run(async () => { await ask("demo/sign-in", { personId: person.id }); await chosen(); })}>
+      <button aria-disabled={busy || undefined} onClick={() => run(async () => { await ask("demo/sign-in", { personId: person.id }); await chosen(); focusMain(); })}>
         <strong>{person.name}</strong><span>{t(`role.${person.role}`)}</span></button></li>)}</ul>}</Shown>
   </main>;
 }
@@ -79,6 +79,7 @@ function SignedIn({ me, changed, left }: { me: Me; changed(): Promise<void>; lef
     sessionStorage.clear();
     history.replaceState(null, "", "/");
     left();
+    focusMain();
   });
 
   return <>
@@ -86,14 +87,14 @@ function SignedIn({ me, changed, left }: { me: Me; changed(): Promise<void>; lef
       <span>{t("demo.time", { time: atTime(me.now) })}</span>
       <details><summary>{t("demo.skip")}</summary><div className="skips">
         {([1, 12, 24, 168] as const).map((hours) =>
-          <button key={hours} disabled={busy} onClick={() => skip(hours)}>{t(`demo.skip.${hours}`)}</button>)}</div></details>
+          <button key={hours} aria-disabled={busy || undefined} onClick={() => skip(hours)}>{t(`demo.skip.${hours}`)}</button>)}</div></details>
     </Banner>
     <header className="top"><h1>FarmConnect</h1>
-      <div><span>{me.name}</span><button onClick={leave} disabled={busy}>{t("demo.change")}</button></div></header>
+      <div><span>{me.name}</span><button onClick={leave} aria-disabled={busy || undefined}>{t("demo.change")}</button></div></header>
     <nav>{tabs.map((one) => <button key={one} aria-current={one === tab ? "page" : undefined} onClick={() => show(one)}>{t(one)}{one === "tab.problems" && <HowMany />}</button>)}</nav>
     <main id="main" tabIndex={-1} key={round}>
       <Problem text={problem ?? trouble} />
-      {tab === "tab.market" && <Market ordered={(why) => { show("tab.orders"); setTrouble(why); }} />}
+      {tab === "tab.market" && <Market person={me.id} ordered={(why) => { show("tab.orders"); setTrouble(why); }} />}
       {tab === "tab.orders" && <MyOrders />}
       {tab === "tab.parts" && <Parts />}
       {tab === "tab.produce" && <Produce today={new Date(Date.parse(me.now) + 2 * 3_600_000).toISOString().slice(0, 10)} />}
@@ -108,7 +109,7 @@ function SignedIn({ me, changed, left }: { me: Me; changed(): Promise<void>; lef
 }
 
 function Messages() {
-  const notices = useAsk<NoticeView[]>("notices");
+  const notices = usePages<NoticeView>("notices");
   return <><p className="quiet">{t("messages.why")}</p>
     <Shown from={notices} empty="messages.empty">{(items) => <ul className="lines card">{items.map((notice) => {
       const key = `notice.${notice.key}`;
@@ -120,7 +121,13 @@ function Messages() {
 function PretendPay({ id }: { id: string }) {
   const payment = useAsk<PretendPayment>(`pretend-provider/payments/${id}`);
   const { busy, problem, run } = useDo();
-  const finish = (how: string) => run(async () => { await ask(`pretend-provider/payments/${id}`, { how }); await payment.reload(); });
+  const became = useRef<HTMLParagraphElement>(null);
+  const finish = (how: string) => run(async () => {
+    await ask(`pretend-provider/payments/${id}`, { how });
+    await payment.reload();
+    // The button is gone. What became of it takes its place.
+    setTimeout(() => became.current?.focus());
+  });
   const { data } = payment;
   const bank = data?.state === "paid" ? "take_back" : "give_again";
   return <div className="pretend"><Banner /><main>
@@ -128,7 +135,7 @@ function PretendPay({ id }: { id: string }) {
     <p>{t("pretend.why")}</p>
     {!data ? (payment.error === undefined ? <p>{t("loading")}</p> : <Problem text={sentence(payment.error)} />) : <>
       <p className="amount"><span>{t("pretend.amount")}</span><strong>{rand(data.amountCents)}</strong></p>
-      <div role="status">{data.state !== "waiting" && <p className="note">{t(`pretend.${data.state}`)}</p>}</div>
+      <div role="status">{data.state !== "waiting" && <p className="note" tabIndex={-1} ref={became}>{t(`pretend.${data.state}`)}</p>}</div>
       {data.state === "waiting" && <>
         <Press busy={busy} className="main" onClick={() => finish("pay")}>{t("pretend.pay")}</Press>
         <details><summary>{t("pretend.more")}</summary>

@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
-import { again, cart, crate, Market, newKey, only, order, paid, pay, type Caller } from "./helpers.js";
+import { again, cart, crate, Market, newKey, only, order, paid, pay, unclosed, type Caller } from "./helpers.js";
 
 let market: Market;
 let thandi: Caller, pieter: Caller, nomsa: Caller, yusuf: Caller, staff: Caller;
@@ -18,7 +18,7 @@ const stockOf = async (id: string) => (await market.look("SELECT available, list
 const ledgerOf = async (orderId: string) => (await market.look(
   `SELECT e.kind, l.account, l.amount_cents::int AS cents FROM ledger_entries e JOIN ledger_lines l ON l.entry_id = e.id
    WHERE e.order_id = $1 ORDER BY l.id`, [orderId])).map((row) => `${row.kind} ${row.account} ${row.cents}`);
-const keysOf = async (who: Caller) => (await who.get("/api/notices")).body.map((notice: any) => notice.key);
+const keysOf = async (who: Caller) => (await who.get("/api/notices")).body.items.map((notice: any) => notice.key);
 
 /** Up to the moment the crate waits at the pickup point. */
 async function readyOrder(quantity = 1) {
@@ -100,9 +100,11 @@ describe("paying", () => {
     const product = await crate(nomsa);
     const made = await order(thandi, [product, 1]);
     const { body } = await thandi.post(`/api/orders/${made.id}/pay`);
-    await market.skip(1);
-    await thandi.post(`/api/pretend-provider/payments/${body.paymentId}`, { how: "pay" });
-    await market.work();
+    await unclosed(market, async () => {
+      await market.skip(1);
+      await thandi.post(`/api/pretend-provider/payments/${body.paymentId}`, { how: "pay" });
+      await market.work();
+    });
     expect(await again(thandi, made.id)).toMatchObject({ extraRefund: "sent", parts: [{ state: "expired", refund: null }] });
     expect(await ledgerOf(made.id)).toEqual([
       "paid provider 7660", "paid provider_fee 340", "paid held -8000",
@@ -155,9 +157,11 @@ describe("paying", () => {
   test("a payment that succeeds is refunded if the buyer cancelled meanwhile", async () => {
     const made = await order(thandi, [await crate(nomsa), 1]);
     const { body } = await thandi.post(`/api/orders/${made.id}/pay`);
-    await thandi.post(`/api/parts/${only(made).id}/cancel`);
-    await thandi.post(`/api/pretend-provider/payments/${body.paymentId}`, { how: "pay" });
-    await market.work();
+    await unclosed(market, async () => {
+      await thandi.post(`/api/parts/${only(made).id}/cancel`);
+      await thandi.post(`/api/pretend-provider/payments/${body.paymentId}`, { how: "pay" });
+      await market.work();
+    });
     expect(await again(thandi, made.id)).toMatchObject({ extraRefund: "sent", parts: [{ state: "cancelled" }] });
   });
 });
@@ -309,7 +313,7 @@ describe("collecting and disputes", () => {
 describe("the provider does not answer", () => {
   test("a refund is tried again and again, staff can see it and hurry it, and it is sent once", async () => {
     const [first, second] = [await paid(market, thandi, [await crate(nomsa), 1]), await paid(market, thandi, [await crate(nomsa), 1])];
-    const late = async () => (await staff.get("/api/problems")).body.filter((one: any) => one.kind === "refund_late");
+    const late = async () => (await staff.get("/api/problems")).body.items.filter((one: any) => one.kind === "refund_late");
     market.running.provider.down = true;
     try {
       await thandi.post(`/api/parts/${only(first).id}/cancel`);

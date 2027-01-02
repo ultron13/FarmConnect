@@ -48,6 +48,24 @@ export function Field({ label, hint, ...input }: { label: string; hint?: string 
   </div>;
 }
 
+/**
+ * For what cannot be undone: the first press asks, and the second does it. In a
+ * form, what has to be filled in comes first.
+ */
+export function Sure({ question, yes, busy, sure, children }: {
+  question: string; yes: string; busy: boolean; sure(): void; children: ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  const focusNext = useFocusNext();
+  const filled = (event: React.MouseEvent<HTMLButtonElement>) => event.currentTarget.form?.reportValidity() ?? true;
+  return open
+    ? <div className="ask"><p id={`${id}-ask`} tabIndex={-1}>{question}</p>
+        <Press type="button" busy={busy} className="danger" onClick={(event) => { if (filled(event)) sure(); }}>{yes}</Press>
+        <button type="button" onClick={() => { setOpen(false); focusNext(id); }}>{t("do.back")}</button></div>
+    : <button type="button" id={id} onClick={(event) => { if (filled(event)) { setOpen(true); focusNext(`${id}-ask`); } }}>{children}</button>;
+}
+
 export function Story({ label, ...area }: { label: string } & React.ComponentProps<"textarea">) {
   const id = useId();
   return <div className="field"><label htmlFor={id}>{label}</label><textarea id={id} maxLength={500} required {...area} /></div>;
@@ -95,6 +113,7 @@ export function Part({ part, as, changed, rule }: {
       {part.dispute.decisionReason && <p className="quiet">{t("dispute.decided", { reason: part.dispute.decisionReason })}</p>}
     </>}
     {as === "buyer" && part.refund && <p className="note">{t(`refund.${part.refund}`, { total: rand(part.totalCents) })}</p>}
+    {part.onHold && as !== "staff" && <p className="problem">{t(`hold.${as}`)}</p>}
     {rule && <p className="quiet">{rule}</p>}
     <Actions part={part} changed={async () => { acted.current = true; await changed(); }} />
     <details>
@@ -107,62 +126,54 @@ export function Part({ part, as, changed, rule }: {
 
 function Actions({ part, changed }: { part: PartView; changed(): Promise<void> }) {
   const { busy, problem, run } = useDo();
-  const [open, setOpen] = useState<"cancel" | "report">();
+  const [open, setOpen] = useState<"report">();
   const [code, setCode] = useState("");
   const [text, setText] = useState("");
   const id = useId();
   const focusNext = useFocusNext();
-  const send = (path: string, body: object = {}) => run(async () => {
+  // Empties only what was sent: the answer somebody is writing stays.
+  const send = (path: string, body: object = {}, sent?: () => void) => run(async () => {
     try {
       await ask(path, body);
     } catch (error) {
       await changed();
       throw error;
     }
-    setOpen(undefined);
-    setText("");
-    setCode("");
+    sent?.();
     await changed();
   });
   const may = (action: PartView["actions"][number]) => part.actions.includes(action);
-  const show = (which: "cancel" | "report") => { setOpen(which); focusNext(`${id}-${which}-open`); };
-  const back = () => { setOpen(undefined); focusNext(`${id}-${open}`); };
+  const told = () => { setText(""); setOpen(undefined); };
+  const back = () => { setOpen(undefined); focusNext(`${id}-report`); };
   const story = { value: text, onChange: (event: { target: { value: string } }) => setText(event.target.value) };
 
   return <div className="actions">
     {may("accept") && <Press busy={busy} className="main" onClick={() => send(`parts/${part.id}/accept`)}>{t("do.accept")}</Press>}
     {may("ready") && <Press busy={busy} className="main" onClick={() => send(`parts/${part.id}/ready`)}>{t("do.ready")}</Press>}
-    {may("collect") && <form onSubmit={(event) => { event.preventDefault(); void send(`parts/${part.id}/collect`, { code }); }}>
+    {may("collect") && <form onSubmit={(event) => { event.preventDefault(); void send(`parts/${part.id}/collect`, { code }, () => setCode("")); }}>
       <Field label={t("do.collect")} value={code} onChange={(event) => setCode(event.target.value.replace(/\D/g, ""))}
         inputMode="numeric" autoComplete="off" maxLength={6} pattern="\d{6}" required
         {...(part.state === "disputed" && { hint: t("do.collect.proof") })} />
       <Press busy={busy} className="main">{t(part.state === "disputed" ? "do.collect.prove" : "do.collect.send")}</Press>
     </form>}
-    {may("answer") && <form onSubmit={(event) => { event.preventDefault(); void send(`parts/${part.id}/answer`, { answer: text }); }}>
+    {may("answer") && <form onSubmit={(event) => { event.preventDefault(); void send(`parts/${part.id}/answer`, { answer: text }, told); }}>
       <Story label={t("do.answer.why")} {...story} />
       <Press busy={busy} className="main">{t("do.answer.send")}</Press>
     </form>}
-    {may("decide") && <form onSubmit={(event) => {
-      event.preventDefault();
-      const outcome = ((event.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null)?.value;
-      void send(`disputes/${part.id}/decide`, { outcome, reason: text });
-    }}>
+    {may("decide") && <form onSubmit={(event) => event.preventDefault()}>
       <Story label={t("do.decide.why")} {...story} />
-      <Press busy={busy} value="refund_buyer">{t("do.decide.refund_buyer")}</Press>
-      <Press busy={busy} value="pay_seller">{t("do.decide.pay_seller")}</Press>
+      {(["refund_buyer", "pay_seller"] as const).map((outcome) => <Sure key={outcome} busy={busy} question={t(`do.decide.${outcome}.ask`)}
+        yes={t("do.sure")} sure={() => void send(`disputes/${part.id}/decide`, { outcome, reason: text }, told)}>{t(`do.decide.${outcome}`)}</Sure>)}
     </form>}
     {may("report") && (open === "report"
-      ? <form onSubmit={(event) => { event.preventDefault(); void send(`parts/${part.id}/report`, { reason: text }); }}>
+      ? <form onSubmit={(event) => { event.preventDefault(); void send(`parts/${part.id}/report`, { reason: text }, told); }}>
           <Story label={t("do.report.why")} {...story} autoFocus />
           <Press busy={busy} className="main">{t("do.report.send")}</Press>
           <button type="button" onClick={back}>{t("do.back")}</button>
         </form>
-      : <button id={`${id}-report`} onClick={() => show("report")}>{t("do.report")}</button>)}
-    {may("cancel") && (open === "cancel"
-      ? <div className="ask"><p id={`${id}-cancel-open`} tabIndex={-1}>{t("do.cancel.ask")}</p>
-          <Press busy={busy} className="danger" onClick={() => send(`parts/${part.id}/cancel`)}>{t("do.cancel.sure")}</Press>
-          <button onClick={back}>{t("do.back")}</button></div>
-      : <button id={`${id}-cancel`} onClick={() => show("cancel")}>{t("do.cancel")}</button>)}
+      : <button id={`${id}-report`} onClick={() => setOpen("report")}>{t("do.report")}</button>)}
+    {may("cancel") && <Sure busy={busy} question={t("do.cancel.ask")} yes={t("do.cancel.sure")}
+      sure={() => void send(`parts/${part.id}/cancel`)}>{t("do.cancel")}</Sure>}
     <Problem text={problem} />
   </div>;
 }

@@ -131,7 +131,7 @@ describe("what somebody sends is not believed", () => {
     const product = await crate(nomsa);
     await market.look("UPDATE products SET harvested_on = '2020-01-01', sell_until = '2020-01-02' WHERE id = $1", [product.id]);
     expect((await market.stranger().get("/api/products")).body.items.map((one: any) => one.id)).not.toContain(product.id);
-    expect((await thandi.post("/api/orders", cart([product, 1]), newKey())).body).toEqual({ code: "sold_out" });
+    expect((await thandi.post("/api/orders", cart([product, 1]), newKey())).body).toEqual({ code: "no_longer_sold" });
   });
 
   test("a stock count that somebody bought from meanwhile is refused", async () => {
@@ -170,7 +170,7 @@ describe("payment messages", () => {
     const { send } = await waiting();
     expect(await send({ amountCents: 1 })).toEqual([200, "awaiting_payment"]);
     expect(await send({ currency: "USD", eventId: randomUUID() })).toEqual([200, "awaiting_payment"]);
-    const alerts = async () => (await staff.get("/api/problems")).body.filter((one: any) => one.kind === "message_with_wrong_amount");
+    const alerts = async () => (await staff.get("/api/problems")).body.items.filter((one: any) => one.kind === "message_with_wrong_amount");
     const before = await alerts();
     expect(before.length).toBeGreaterThanOrEqual(2);
     expect((await staff.post(`/api/problems/${before[0].id}`, { action: "seen", reason: "Asked the provider" })).status).toBe(204);
@@ -178,7 +178,7 @@ describe("payment messages", () => {
   });
   test("one about a payment we do not know is refused, and noted", async () => {
     expect((await (await waiting()).send({ paymentId: randomUUID() }))[0]).toBe(404);
-    expect((await staff.get("/api/problems")).body).toContainEqual(expect.objectContaining({ kind: "message_for_unknown_payment", actions: ["seen"] }));
+    expect((await staff.get("/api/problems")).body.items).toContainEqual(expect.objectContaining({ kind: "message_for_unknown_payment", actions: ["seen"] }));
   });
   test("'failed' after 'paid' changes nothing", async () => {
     const made = await paid(market, thandi, [await crate(nomsa), 1]);

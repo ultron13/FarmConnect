@@ -1,7 +1,7 @@
 import { useCallback, useState } from "react";
-import type { AuditView, Entry, Health, MoneyCheck, PartView, Problem as Waiting, ProblemAction } from "../../shared/api";
-import { ask, sentence, useAsk, useDo, useLoaded, usePages } from "./ask";
-import { Lists, Part, Press, Problem, Shown, Story } from "./parts";
+import type { AuditView, Entry, Health, MoneyCheck, PartView, Problem as Waits, ProblemAction, Problems as Waiting } from "../../shared/api";
+import { ask, focusMain, sentence, useAsk, useDo, useLoaded, usePages } from "./ask";
+import { Lists, Part, Press, Problem, Shown, Story, Sure } from "./parts";
 import { atTime, known, rand, t, type Key } from "./words";
 
 const name = (group: string, key: string): string => {
@@ -16,35 +16,42 @@ export function Disputes() {
 
 /** How many things wait, beside the name of the tab. */
 export function HowMany() {
-  const { data } = useAsk<Waiting[]>("problems");
-  return data?.length ? <> ({data.length})</> : null;
+  const { data } = useAsk<Waiting>("problems");
+  return data?.total ? <> ({data.total})</> : null;
 }
 
 /** Everything about money that waits for a person, each with its way out. */
 export function Problems() {
-  const problems = useAsk<Waiting[]>("problems");
-  return <Shown from={problems} empty="problems.empty">{(items) => items.map((one) =>
-    <OneProblem key={one.kind + one.id} one={one} changed={problems.reload} />)}</Shown>;
+  const { data, ...rest } = useAsk<Waiting>("problems");
+  return <>
+    <Shown from={{ ...rest, data: data?.items }} empty="problems.empty">{(items) => items.map((one) =>
+      <OneProblem key={one.kind + one.id} one={one} changed={rest.reload} />)}</Shown>
+    {data && data.total > data.items.length && <p className="note">{t("problems.more", { count: data.total - data.items.length })}</p>}
+  </>;
 }
 
-function OneProblem({ one, changed }: { one: Waiting; changed(): Promise<void> }) {
+/** These can be done again, or only ask. The others end something. */
+const HARMLESS: readonly ProblemAction[] = ["try_again", "restored", "compare", "seen"];
+
+function OneProblem({ one, changed }: { one: Waits; changed(): Promise<void> }) {
   const { busy, problem, run } = useDo();
   const [reason, setReason] = useState("");
+  const settle = (action: ProblemAction) => void run(async () => {
+    try { await ask(`problems/${encodeURIComponent(one.id)}`, { action, reason }); } finally { await changed(); }
+    focusMain();
+  });
   return <article className="order">
     <header><h2>{one.orderNumber ? t("order.number", { number: one.orderNumber }) : t("problem")}</h2>
       {one.cents !== null && <span className="money">{rand(one.cents)}</span>}</header>
     <p>{name("problem", one.kind)}</p>
     <p className="quiet">{t("problem.since", { time: atTime(one.since) })}</p>
-    <form className="actions" onSubmit={(event) => {
-      event.preventDefault();
-      const action = ((event.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null)?.value as ProblemAction;
-      void run(async () => {
-        try { await ask(`problems/${one.id}`, { action, reason }); } finally { await changed(); }
-        document.getElementById("main")?.focus();
-      });
-    }}>
+    <form className="actions" onSubmit={(event) => event.preventDefault()}>
       <Story label={t("problem.reason")} value={reason} onChange={(event) => setReason(event.target.value)} />
-      {one.actions.map((action) => <Press key={action} busy={busy} value={action}>{t(`problem.do.${action}`)}</Press>)}
+      {one.actions.map((action) => HARMLESS.includes(action)
+        ? <Press key={action} type="button" busy={busy}
+            onClick={(event) => { if (event.currentTarget.form!.reportValidity()) settle(action); }}>{t(`problem.do.${action}`)}</Press>
+        : <Sure key={action} busy={busy} question={name("problem.ask", action)} yes={t("do.sure")}
+            sure={() => settle(action)}>{t(`problem.do.${action}`)}</Sure>)}
       <Problem text={problem} />
     </form>
   </article>;
@@ -75,7 +82,7 @@ export function Money() {
       <section className="card"><h2>{t("money.accounts")}</h2><p className="quiet">{t("money.explain")}</p><Amounts rows={data.accounts} /></section>
       <section className="card"><h2>{t("money.entries")}</h2><Shown from={entries} empty="money.empty">{(items) => items.map((entry) =>
         <div key={entry.id} className="entry">
-          <h3>{name("entry", entry.kind)} <small>{t("order.number", { number: entry.orderNumber })} · {atTime(entry.at)}</small></h3>
+          <h3>{name("entry", entry.kind)} <small>{entry.orderNumber && <>{t("order.number", { number: entry.orderNumber })} · </>}{atTime(entry.at)}</small></h3>
           <Amounts rows={entry.lines} /></div>)}</Shown></section>
     </>}
   </>;
@@ -96,6 +103,6 @@ export function System() {
         : health.error === undefined ? <p>{t("loading")}</p> : <Problem text={sentence(health.error)} />}</section>
     <section className="card"><h2>{t("system.audit")}</h2><p className="quiet">{t("system.audit.why")}</p>
       <Shown from={trail} empty="system.audit.empty">{(items) => <ul className="lines">{items.map((event) =>
-        <li key={event.id}><span>{name("audit", event.kind)}<small>{event.detail}</small></span><small>{atTime(event.at)}</small></li>)}</ul>}</Shown></section>
+        <li key={event.id}><span>{name("audit", event.kind)}<small>{event.by ?? t("audit.nobody")}</small><small>{event.detail}</small></span><small>{atTime(event.at)}</small></li>)}</ul>}</Shown></section>
   </>;
 }

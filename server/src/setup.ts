@@ -1,6 +1,8 @@
 // Prepares the demo's database: node dist/server/src/setup.js
+import { readConfig } from "./config.js";
 import { migrate, rolesFor } from "./migrate.js";
 import { seed } from "./seed.js";
+import { saveSettings } from "./settings.js";
 
 const adminUrl = process.env.DATABASE_ADMIN_URL;
 const appUrl = process.env.DATABASE_URL;
@@ -16,4 +18,5 @@ if (app.username !== `${prefix}_app` || worker.username !== `${prefix}_worker`) 
 }
 await migrate(adminUrl, rolesFor(prefix), { app: decodeURIComponent(app.password), worker: decodeURIComponent(worker.password) });
 await seed(adminUrl);
+await saveSettings(adminUrl, readConfig(process.env));
 console.log("Database ready");

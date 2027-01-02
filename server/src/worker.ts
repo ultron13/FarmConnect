@@ -5,7 +5,7 @@ import { log } from "./log.js";
 import { move } from "./parts.js";
 import type { Payments } from "./payments.js";
 import { atDeadline } from "./states.js";
-import { notify, partById } from "./store.js";
+import { partById, remind } from "./store.js";
 
 const RECONCILE_HOURS = 24;
 /** While something is unexplained, farmers wait, so look again sooner. */
@@ -101,7 +101,7 @@ export class Worker {
       // Perhaps they paid and we were not told. Without an answer the order
       // gets some extra time, and then it ends.
       try {
-        await this.payments.settleBeforeDeadline(buyerId, seen.order_id);
+        await this.payments.askAboutOrder(buyerId, seen.order_id);
       } catch (error) {
         if (later(seen.deadline_at, this.config.payGraceMinutes / 60) > this.clock.now()) throw error;
       }
@@ -118,18 +118,22 @@ export class Worker {
           [id, now, ready ? later(now, this.config.noShowHours) : part.deadline_at]);
         const tell = { paid: ["seller"], accepted: ["buyer", "seller"], ready: ["buyer"], disputed: ["seller"] }[part.state as string] ?? [];
         for (const who of tell) {
-          await notify(tx, who === "buyer" ? part.buyer_id : part.seller_id, id, `reminder_${part.state}.${who}`, now);
+          await remind(tx, who === "buyer" ? part.buyer_id : part.seller_id, id, `reminder_${part.state}.${who}`, now);
         }
         return;
       }
       if (part.deadline_at > now) return;
       const name = atDeadline(part.state, part.handover_at !== null);
       if (!name) return;
-      await move(tx, this.config, now, id, name, "system");
+      await move(tx, id, name, "system");
       if (part.state === "disputed") {
         await tx.rows("UPDATE disputes SET outcome = $2, decided_at = $3 WHERE part_id = $1",
           [id, name === "decided_for_buyer" ? "refund_buyer" : "pay_seller", now]);
       }
     });
+    // Close the payment page too. If that fails, the jobs ask again in a minute.
+    if (seen?.state === "awaiting_payment") {
+      await this.payments.askAboutOrder(buyerId, seen.order_id).catch((error) => log("warn", "payment_not_closed", { id: seen.order_id, error }));
+    }
   }
 }

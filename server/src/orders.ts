@@ -7,11 +7,12 @@ import type { Config } from "./config.js";
 import type { Db, Row, Tx } from "./db.js";
 import { AppError, notFound } from "./errors.js";
 import { commissionOf } from "./money.js";
-import { deadlines, move } from "./parts.js";
-import { LATE_TRIES } from "./payments.js";
+import { log } from "./log.js";
+import { move } from "./parts.js";
+import { LATE_TRIES, type Payments } from "./payments.js";
 import { actionsFor, type By } from "./states.js";
 import {
-  addHistory, around, audit, numberOf, oneAtATime, page, partById, partsOfOrder, productsById,
+  around, audit, numberOf, oneAtATime, page, pageByLine, partById, partsOfOrder, productsById,
   productsForSale, productsOf, type Cursor, type PartRow,
 } from "./store.js";
 
@@ -28,8 +29,11 @@ const CODE_WAIT = "15 minutes";
 // How long food of each kind may be on sale after the harvest. First guesses:
 // a grower knows better, and nothing in the law was looked up for them.
 const MOST_DAYS = { vegetables: 180, fruit: 180, hen_eggs: 42 } as const;
-// Not a check of what is in the crate. It stops an honest mistake.
-const NEEDS_A_CHECK = /\b(?:milk|melk|cheese|kaas|butter|biltong|droëwors|meat|vleis|beef|pork|lamb|chicken|hoender|fish|vis|sausage|boerewors|mushrooms?|sampioen\w*|honey|heuning|jam|konfyt|pickles?|atchar|juice|sap|bread|brood|rusks?|beskuit|cakes?|koek)\b/iu;
+// Not a check of what is in the crate. It stops an honest mistake. Words that
+// end in milk are refused too ("rawmilk"), and a few names of plants are not.
+const PLANTS = /\b(?:beef(?:steak)?\s+tomato(?:es)?|butter\s+(?:lettuce|beans?)|butterhead|juice\s+oranges?|juicing\s+\p{L}+|cream\s+of\s+tartar)\b/giu;
+const NEEDS_A_CHECK = /(?:milk|melk)\b|\b(?:cream|room|yog(?:h)?urt|jogurt|amasi|maas|cheese|kaas|butter|biltong|droëwors|meat|vleis|beef|pork|lamb|mutton|chicken|hoender|fish|vis|sausages?|boerewors|mushrooms?|sampioen\p{L}*|honey|heuning|jam|konfyt|pickle[sd]?|atchar|juice|sap|bread|brood|rusks?|beskuit|cakes?|koek|canned|bottled|ingemaakte?|dried|gedroogde?|frozen|gevries\p{L}*|cooked|gekookte?)\b/iu;
+const needsACheck = (...words: string[]): boolean => words.some((text) => NEEDS_A_CHECK.test(text.replace(PLANTS, "")));
 
 /** Which of a long list: what still goes on, or what has ended. */
 export type Which = "open" | "done";
@@ -49,7 +53,9 @@ const productView = (row: Row): ProductView => ({
 
 /** Listings, orders and what people do with them. */
 export class Orders {
-  constructor(private readonly db: Db, private readonly clock: Clock, private readonly config: Config) {}
+  constructor(
+    private readonly db: Db, private readonly clock: Clock, private readonly config: Config, private readonly payments: Payments,
+  ) {}
 
   // Listings ------------------------------------------------------------------
 
@@ -67,7 +73,7 @@ export class Orders {
     if (product.sellUntil < today) throw new AppError("sell_until_passed", 400);
     const days = (Date.parse(product.sellUntil) - Date.parse(product.harvestedOn)) / 86_400_000;
     if (days > MOST_DAYS[product.category]) throw new AppError("sell_until_too_late", 400);
-    if (NEEDS_A_CHECK.test(product.name)) throw new AppError("needs_a_check", 400);
+    if (needsACheck(product.name, product.unit)) throw new AppError("needs_a_check", 400);
     const now = this.clock.now();
     return this.db.as(sellerId, async (tx) => {
       await oneAtATime(tx, key);
@@ -103,7 +109,7 @@ export class Orders {
       const wanted = hash([id, change]);
       const done = await tx.one("SELECT request_hash FROM done_requests WHERE person_id = $1 AND request_key = $2", [sellerId, key]);
       if (done && done.request_hash !== wanted) throw new AppError("key_used_before", 409);
-      const row = await tx.one("SELECT available, version FROM products WHERE id = $1 AND seller_id = $2 FOR UPDATE", [id, sellerId]);
+      const row = await tx.one("SELECT available, version FROM products WHERE id = $1 AND seller_id = $2 FOR NO KEY UPDATE", [id, sellerId]);
       if (!row) throw notFound();
       if (!done) {
         if (row.version !== change.version) throw new AppError("stock_changed", 409);
@@ -124,7 +130,7 @@ export class Orders {
   /** On or off sale. Only when the farmer says so, never beside a new count. */
   async setListed(sellerId: string, id: string, listed: boolean): Promise<ProductView> {
     return this.db.as(sellerId, async (tx) => {
-      const row = await tx.one("SELECT listed FROM products WHERE id = $1 AND seller_id = $2 FOR UPDATE", [id, sellerId]);
+      const row = await tx.one("SELECT listed FROM products WHERE id = $1 AND seller_id = $2 FOR NO KEY UPDATE", [id, sellerId]);
       if (!row) throw notFound();
       if (row.listed !== listed) await tx.rows("UPDATE products SET listed = $2 WHERE id = $1", [id, listed]);
       return productView((await productsById(tx, [id]))[0]!);
@@ -145,7 +151,7 @@ export class Orders {
     const products = new Map((await productsById(tx, items.map((item) => item.productId))).map((row) => [row.id, row]));
     return items.map(({ productId, quantity }) => {
       const product = products.get(productId);
-      if (!product?.listed) throw new AppError("sold_out", 409);
+      if (!product?.listed || product.sell_until < this.clock.today()) throw new AppError("no_longer_sold", 409);
       return { id: randomUUID(), product, quantity, totalCents: product.price_cents * quantity };
     });
   }
@@ -162,6 +168,11 @@ export class Orders {
       if (before && before.request_hash !== requestHash) throw new AppError("key_used_before", 409);
       if (before) return before.id as string;
 
+      await oneAtATime(tx, "unpaid");
+      const unpaid = await tx.one(
+        "SELECT count(DISTINCT order_id) AS n FROM order_parts WHERE buyer_id = $1 AND state = 'awaiting_payment'", [buyerId]);
+      if (unpaid!.n >= this.config.unpaidLimit) throw new AppError("unpaid_limit", 409);
+
       const lines = await this.priced(tx, items);
       const total = lines.reduce((sum, line) => sum + line.totalCents, 0);
       if (total !== wanted.expectedTotalCents) throw new AppError("price_changed", 409);
@@ -175,11 +186,9 @@ export class Orders {
         const partId = randomUUID();
         const partTotal = own.reduce((sum, line) => sum + line.totalCents, 0);
         await tx.rows(
-          `INSERT INTO order_parts (id, order_id, buyer_id, seller_id, state, total_cents, commission_cents, deadline_at, created_at)
-           VALUES ($1, $2, $3, $4, 'awaiting_payment', $5, $6, $7, $8)`,
-          [partId, id, buyerId, sellerId, partTotal, commissionOf(partTotal, this.config.commissionBasisPoints),
-            deadlines(this.config, "awaiting_payment", now).deadlineAt, now]);
-        await addHistory(tx, partId, null, "awaiting_payment", "buyer", "ordered", now);
+          `INSERT INTO order_parts (id, order_id, buyer_id, seller_id, state, total_cents, commission_cents, created_at)
+           VALUES ($1, $2, $3, $4, 'awaiting_payment', $5, $6, $7)`,
+          [partId, id, buyerId, sellerId, partTotal, commissionOf(partTotal, this.config.commissionBasisPoints), now]);
         for (const { id: lineId, product, quantity, totalCents } of own) {
           await tx.rows(
             `INSERT INTO order_lines (id, part_id, buyer_id, seller_id, product_id, name, unit, price_cents, quantity,
@@ -191,7 +200,7 @@ export class Orders {
       }
       // In the order of the products, so that two checkouts never block each other.
       for (const line of lines) {
-        const taken = await tx.one("SELECT take_stock($1, $2, $3) AS ok", [line.id, this.clock.today(), now]);
+        const taken = await tx.one("SELECT take_stock($1) AS ok", [line.id]);
         if (!taken!.ok) throw new AppError("sold_out", 409);
       }
       return id;
@@ -237,12 +246,12 @@ export class Orders {
   // What people do ------------------------------------------------------------
 
   async cancel(person: { id: string; role: Role }, partId: string): Promise<void> {
+    if (person.role === "farmer") {
+      await this.db.as(person.id, (tx) => move(tx, partId, "seller_cancelled", "seller"));
+      return;
+    }
     const now = this.clock.now();
-    await this.db.as(person.id, async (tx) => {
-      if (person.role === "farmer") {
-        await move(tx, this.config, now, partId, "seller_cancelled", "seller");
-        return;
-      }
+    const unpaid = await this.db.as(person.id, async (tx): Promise<string | null> => {
       await oneAtATime(tx, "cancel");
       const part = await partById(tx, partId);
       if (!part) throw notFound();
@@ -251,22 +260,29 @@ export class Orders {
       const mine = all.find((one) => one.id === partId)!;
       const done = mine.state === "cancelled" && await tx.one(
         "SELECT 1 FROM order_history WHERE part_id = $1 AND reason IN ('buyer_cancelled', 'buyer_gave_up')", [partId]);
-      if (done) return;
+      if (done) return null;
       if (mine.state === "awaiting_payment") {
-        for (const one of all) await move(tx, this.config, now, one.id, "buyer_cancelled", "buyer");
-      } else if (mine.state === "accepted" && isLate(mine, now)) {
-        await move(tx, this.config, now, partId, "buyer_gave_up", "buyer");
-      } else {
-        // FarmConnect pays the provider's fee for each of these, so not for ever.
-        if (mine.state === "paid" && !isLate(mine, now) && await this.cancelsLeft(tx, mine.order_id, now) === 0) {
-          throw new AppError("cancel_limit", 409);
-        }
-        await move(tx, this.config, now, partId, "buyer_cancelled", "buyer");
+        await tx.rows("SELECT lock_stock($1)", [part.order_id]);
+        for (const one of all) await move(tx, one.id, "buyer_cancelled", "buyer");
+        return part.order_id;
       }
+      if (isLate(mine, now)) {
+        await move(tx, partId, "buyer_gave_up", "buyer");
+        return null;
+      }
+      // FarmConnect pays the provider's fee for each of these, so not for ever.
+      if (mine.state === "paid" && await this.cancelsLeft(tx, mine.order_id, now) === 0) throw new AppError("cancel_limit", 409);
+      await move(tx, partId, "buyer_cancelled", "buyer");
+      return null;
     });
+    // Nobody can pay for it any more. If this fails, the jobs do it in a minute.
+    if (unpaid) {
+      await this.payments.askAboutOrder(person.id, unpaid)
+        .catch((error) => log("warn", "payment_not_closed", { id: unpaid, error }));
+    }
   }
 
-  /** How many paid orders this buyer may still cancel. Another part of one counts once. */
+  /** How many orders this buyer may still cancel at our cost. Another part of one counts once. */
   private async cancelsLeft(tx: Tx, orderId: string | null, now: Date): Promise<number> {
     const row = await tx.one("SELECT my_cancelled_orders($1, $2) AS n", [later(now, -24 * this.config.cancelDays), orderId]);
     return Math.max(0, this.config.cancelLimit - row!.n);
@@ -276,11 +292,11 @@ export class Orders {
   }
 
   accept(sellerId: string, partId: string): Promise<unknown> {
-    return this.db.as(sellerId, (tx) => move(tx, this.config, this.clock.now(), partId, "seller_accepted", "seller"));
+    return this.db.as(sellerId, (tx) => move(tx, partId, "seller_accepted", "seller"));
   }
 
   ready(sellerId: string, partId: string): Promise<unknown> {
-    return this.db.as(sellerId, (tx) => move(tx, this.config, this.clock.now(), partId, "seller_ready", "seller"));
+    return this.db.as(sellerId, (tx) => move(tx, partId, "seller_ready", "seller"));
   }
 
   /** The buyer shows a code, and the farmer types it. Also after a report: it proves that the buyer was there. */
@@ -298,13 +314,8 @@ export class Orders {
         case "locks":
           await audit(tx, "code_locked", partId, now);
           return new AppError("code_locked", 429);
-        case "right":
-          if (part.state === "disputed") {
-            await addHistory(tx, partId, "disputed", "disputed", "seller", "handover_proved", now);
-            return null;
-          }
       }
-      if (part.state !== "disputed") await move(tx, this.config, now, partId, "collected", "seller");
+      if (part.state !== "disputed") await move(tx, partId, "collected", "seller");
       return null;
     });
     if (refusal) throw refusal;
@@ -327,7 +338,7 @@ export class Orders {
   async report(buyerId: string, partId: string, reason: string): Promise<void> {
     const now = this.clock.now();
     await this.db.as(buyerId, async (tx) => {
-      if (!await move(tx, this.config, now, partId, "buyer_reported", "buyer")) return;
+      if (!await move(tx, partId, "buyer_reported", "buyer")) return;
       await tx.rows("INSERT INTO disputes (part_id, reason, created_at) VALUES ($1, $2, $3)", [partId, reason, now]);
     });
   }
@@ -336,7 +347,7 @@ export class Orders {
     const now = this.clock.now();
     await this.db.as(staffId, async (tx) => {
       const name = outcome === "refund_buyer" ? "decided_for_buyer" : "decided_for_seller";
-      if (!await move(tx, this.config, now, partId, name, "staff")) return;
+      if (!await move(tx, partId, name, "staff")) return;
       await tx.rows(
         "UPDATE disputes SET decided_by = $2, outcome = $3, decision_reason = $4, decided_at = $5 WHERE part_id = $1",
         [partId, staffId, outcome, reason, now]);
@@ -346,11 +357,10 @@ export class Orders {
 
   // Reading -------------------------------------------------------------------
 
-  async notices(personId: string): Promise<NoticeView[]> {
-    const rows = await this.db.as(personId, (tx) =>
-      tx.rows(`SELECT n.*, p.order_id FROM notices n JOIN order_parts p ON p.id = n.part_id
-               WHERE n.person_id = $1 ORDER BY n.id DESC LIMIT 50`, [personId]));
-    return rows.map((row) => ({ id: row.id, key: row.notice_key, orderNumber: numberOf(row.order_id), at: row.created_at.toISOString() }));
+  async notices(personId: string, after: number | null): Promise<Page<NoticeView>> {
+    return pageOf(await this.db.as(personId, (tx) => pageByLine(tx,
+      "SELECT n.*, p.order_id FROM notices n JOIN order_parts p ON p.id = n.part_id WHERE n.person_id = $1", [personId], "n.id", after)),
+    (rows) => rows.map((row) => ({ id: row.id, key: row.notice_key, orderNumber: numberOf(row.order_id), at: row.created_at.toISOString() })));
   }
 
   async payouts(sellerId: string, after: Cursor | null): Promise<Page<PayoutView>> {
@@ -363,15 +373,14 @@ export class Orders {
 
   /** Who did what: refusals, alerts, and everything staff decided. */
   async auditTrail(staffId: string, after: number | null): Promise<Page<AuditView>> {
-    const size = 50;
-    const rows = await this.db.as(staffId, (tx) => tx.rows(
-      "SELECT * FROM audit_events WHERE $1::bigint IS NULL OR id < $1 ORDER BY id DESC LIMIT $2", [after, size + 1]));
-    return {
-      items: rows.slice(0, size).map((row) => ({
-        id: row.id, kind: row.kind, detail: row.detail, at: row.created_at.toISOString(), by: row.person_id,
-      })),
-      next: rows.length > size ? String(rows[size - 1]!.id) : null,
-    };
+    return this.db.as(staffId, async (tx) => {
+      const page = await pageByLine(tx, "SELECT e.* FROM audit_events e WHERE true", [], "e.id", after);
+      const names = new Map((await tx.rows("SELECT * FROM names_of($1)", [[...new Set(page.items.map((row) => row.person_id))].filter(Boolean)]))
+        .map((row) => [row.id, row.name as string]));
+      return pageOf(page, (rows) => rows.map((row) => ({
+        id: row.id, kind: row.kind, detail: row.detail, at: row.created_at.toISOString(), by: names.get(row.person_id) ?? null,
+      })));
+    });
   }
 
   private async orderViews(tx: Tx, orders: Row[]): Promise<OrderView[]> {
@@ -402,7 +411,7 @@ export class Orders {
   }
 
   private async partViews(tx: Tx, parts: PartRow[], by: By, cancelsLeft?: Map<string, number>): Promise<PartView[]> {
-    const { farms, lines, history, codes, refunds, disputes } = await around(tx, parts);
+    const { farms, lines, history, codes, refunds, disputes, onHold } = await around(tx, parts);
     const now = this.clock.now();
     return parts.map((part) => {
       const dispute = disputes.get(part.id)?.[0];
@@ -421,6 +430,7 @@ export class Orders {
         })),
         deadlineAt: part.deadline_at?.toISOString() ?? null,
         handedOver: part.handover_at !== null,
+        onHold: onHold.has(part.id),
         refund: refund ? transfer(refund) : null,
         dispute: dispute ? {
           reason: dispute.reason, answer: dispute.answer, urgent: part.state === "disputed" && late,

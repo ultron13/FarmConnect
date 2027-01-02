@@ -15,6 +15,7 @@ import { log } from "./log.js";
 import { Orders } from "./orders.js";
 import { Payments } from "./payments.js";
 import { PretendProvider } from "./provider.js";
+import { settingsMustAgree } from "./settings.js";
 import { DemoRoutes, MarketRoutes, ProviderRoutes } from "./routes.js";
 import { Worker } from "./worker.js";
 
@@ -72,9 +73,10 @@ export async function start(config: Config, pages?: string): Promise<Running> {
   const jobs = new Db(config.workerDatabaseUrl);
   const clock = new Clock(db);
   await whenDatabaseAnswers(() => clock.load());
+  await settingsMustAgree(db, config);
   const provider = new PretendProvider(db, config.providerSecret);
   const payments = new Payments(db, jobs, clock, config, provider);
-  const orders = new Orders(db, clock, config);
+  const orders = new Orders(db, clock, config, payments);
   const worker = new Worker(jobs, clock, config, payments);
 
   @Module({

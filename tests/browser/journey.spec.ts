@@ -114,9 +114,9 @@ test("a declined payment, a second try, a problem, and a decision", async ({ pag
   await press(thandi, /Order and pay R45\.50/);
   await thandi.getByText("Try something that can go wrong").click();
   await press(thandi, "Let the payment be declined");
-  await expect(thandi.getByText("Declined. No money was taken.")).toBeVisible();
+  await expect(thandi.getByText("Declined or closed. No money was taken.")).toBeVisible();
   await thandi.getByRole("link", { name: "Back to FarmConnect" }).click();
-  await expect(thandi.getByText("The payment did not go through. No money was taken. You can try again.")).toBeVisible();
+  await expect(thandi.getByText(/^The payment did not go through\. You can try again\./)).toBeVisible();
   await press(thandi, "Pay R45.50");
   await press(thandi, "Pay");
   await thandi.getByRole("link", { name: "Back to FarmConnect" }).click();
@@ -132,7 +132,14 @@ test("a declined payment, a second try, a problem, and a decision", async ({ pag
   await expect(lerato.getByText("The buyer says: Nobody was there at four o'clock.")).toBeVisible();
   await lerato.getByLabel(/^Your reason/).fill("The farmer agrees that he was late.");
   await picture(lerato, "staff-dispute");
+  // One press asks, and changes nothing (FC-071).
+  let decisions = 0;
+  lerato.on("request", (request) => { if (request.url().endsWith("/decide")) decisions++; });
   await press(lerato, "Give the buyer the money back");
+  await expect(lerato.getByText("Give the buyer their money back? This cannot be undone.")).toBeVisible();
+  await expect.poll(() => focused(lerato)).toBe("Give the buyer their money back? This cannot be undone.");
+  expect(decisions).toBe(0);
+  await press(lerato, "Yes, do it");
   await expect(thandi.getByText("R45.50 was sent back.")).toBeVisible();
   await expect(thandi.getByText("Decision: The farmer agrees that he was late.")).toBeVisible();
 });
@@ -202,7 +209,7 @@ test("something no longer for sale can be taken out of the basket, and the rest 
   await thandi.reload();
   const basket = thandi.getByRole("region", { name: "Your basket" });
   await expect(basket.getByText("1 × Gone pears")).toBeVisible();
-  await expect(basket.getByText(/there is not enough left/)).toBeVisible();
+  await expect(basket.getByText(/is no longer for sale\. Take it out/)).toBeVisible();
   await press(thandi, "Remove Gone pears from the basket");
   await press(thandi, /Order and pay R30\.00/);
   await expect(thandi.getByRole("heading", { name: "PretendPay" })).toBeVisible();
@@ -344,11 +351,13 @@ test("staff see a problem, decide it with a reason, and the trail has it (FC-035
   await lerato.getByLabel(/^What did you find out/).fill("Their typing mistake.");
   await picture(lerato, "staff-to-do");
   await press(lerato, "Give it back now");
+  await expect(lerato.getByText("Send the whole payment back to the buyer?")).toBeVisible();
+  await press(lerato, "Yes, do it");
   await expect(lerato.getByText("No money problem waits for you.")).toBeVisible();
   await expect(orderOf(thandi, "Short sage").getByText(/It has been sent back/)).toBeVisible();
   await press(lerato, "System");
   await expect(lerato.getByText("The jobs are being done.")).toBeVisible();
-  await expect(lerato.getByText("A payment was given back")).toBeVisible();
+  await expect(lerato.locator("li", { hasText: "A payment was given back" }).first()).toContainText("Lerato (FarmConnect staff)");
   await picture(lerato, "staff-system");
 
   // The alarm really goes off, and really stops.
@@ -362,6 +371,10 @@ test("staff see a problem, decide it with a reason, and the trail has it (FC-035
   await expect(lerato.getByText("We have nothing, they have −R7.77")).toBeVisible();
   await picture(lerato, "staff-alarm");
   expect(await tooWide(lerato)).toEqual([]);
+  await press(lerato, /^To do \(1\)/);
+  await expect(lerato.getByText(/belongs to no order of ours/)).toBeVisible();
+  await expect(lerato.getByRole("button", { name: "Accept this difference" })).toBeVisible();
+  await press(lerato, "Money");
   await admin.query("DELETE FROM pretend_provider.transfers WHERE request_key = 'stray'");
   await admin.end();
   await press(lerato, "Compare now");
@@ -394,4 +407,89 @@ test("an old answer that arrives late does not undo what the page already shows"
   // Long enough to be drawn, and shorter than the next question.
   await nomsa.waitForTimeout(300);
   await expect(theirs.getByRole("button", { name: "Accept" })).toHaveCount(0, { timeout: 1 });
+});
+
+test("the bank takes a payment back: the farmer waits, and staff cancel the order (FC-061)", async ({ page }) => {
+  const { nomsa, thandi } = await onSale(page, "Returned radish");
+  await press(thandi, "Add Returned radish to basket");
+  await press(thandi, /Order and pay R20\.00/);
+  await press(thandi, "Pay");
+  // The keyboard goes on at what became of it (FC-055).
+  await expect.poll(() => focused(thandi)).toBe("Paid. FarmConnect will check this for itself.");
+  await thandi.getByText("Try something that can go wrong").click();
+  await press(thandi, "Let the buyer's bank take it back");
+  await expect(thandi.getByText("The buyer's bank took this payment back.")).toBeVisible();
+  await thandi.getByRole("link", { name: "Back to FarmConnect" }).click();
+  await press(nomsa, "Orders");
+  await expect(orderOf(nomsa, "Returned radish").getByText(/^Wait: the buyer's bank took the payment back/)).toBeVisible();
+  await picture(nomsa, "farmer-on-hold");
+  const lerato = await as(page, /Lerato/);
+  await press(lerato, /^To do/);
+  await lerato.getByLabel(/^What did you find out/).fill("The bank confirmed it.");
+  await press(lerato, "Cancel the order");
+  await picture(lerato, "staff-cancel-order");
+  await press(lerato, "Yes, do it");
+  await expect(lerato.getByText("No money problem waits for you.")).toBeVisible();
+  await expect(thandi.getByRole("region", { name: "Finished" }).locator("article", { hasText: "Returned radish" })
+    .getByText("Your bank already gave you R20.00 back.")).toBeVisible();
+});
+
+test("time passes, and the keyboard keeps its place (FC-055)", async ({ page }) => {
+  const thandi = await as(page, /Thandi/);
+  await expect.poll(() => thandi.evaluate(() => document.activeElement?.id)).toBe("main");
+  await thandi.getByText("Let time pass").click();
+  await thandi.getByRole("button", { name: "1 hour" }).press("Enter");
+  await expect(thandi.getByRole("button", { name: "1 hour" })).not.toHaveAttribute("aria-disabled");
+  expect(await focused(thandi)).toBe("1 hour");
+});
+
+test("a basket belongs to one person, however the person changes (FC-068)", async ({ page }) => {
+  const { thandi } = await onSale(page, "Personal parsnips");
+  await press(thandi, "Add Personal parsnips to basket");
+  await expect(thandi.getByRole("region", { name: "Your basket" })).toBeVisible();
+  // In another window of the same browser.
+  const second = await thandi.context().newPage();
+  await second.goto("/");
+  await press(second, "Change person");
+  await press(second, /Pieter/);
+  await expect(thandi.getByText("Pieter (buys)")).toBeVisible();
+  await expect(thandi.getByRole("heading", { name: "Personal parsnips" })).toBeVisible();
+  await expect(thandi.getByRole("region", { name: "Your basket" })).toHaveCount(0);
+});
+
+test("the code does not wipe the answer that the farmer was writing (FC-072)", async ({ page }) => {
+  const { nomsa, thandi } = await onSale(page, "Argued apples");
+  await buy(thandi, "Argued apples", /Order and pay R20\.00/);
+  await press(nomsa, "Orders");
+  const theirs = orderOf(nomsa, "Argued apples"), mine = orderOf(thandi, "Argued apples");
+  await theirs.getByRole("button", { name: "Accept" }).click();
+  await theirs.getByRole("button", { name: "It is ready to collect" }).click();
+  const code = await mine.locator(".code output").innerText();
+  await mine.getByRole("button", { name: "Report a problem" }).click();
+  await mine.getByLabel("What is wrong?").fill("Too sour.");
+  await mine.getByRole("button", { name: "Send report" }).click();
+  await theirs.getByLabel(/^What happened/).fill("They tasted one first, and");
+  await theirs.getByLabel("Buyer's 6-digit code").fill(code);
+  await theirs.getByRole("button", { name: "Prove the handover" }).click();
+  await expect(theirs.getByText("The buyer's code proved the handover.").first()).toBeVisible();
+  await expect(theirs.getByLabel(/^What happened/)).toHaveValue("They tasted one first, and");
+});
+
+test("the rule on cancelling is read before paying, and what is sold out cannot be added", async ({ page }) => {
+  const { thandi } = await onSale(page, "Ruled rhubarb", "20", "1");
+  const pieter = await as(page, /Pieter/);
+  await press(pieter, "Add Ruled rhubarb to basket");
+  await expect(pieter.getByRole("region", { name: "Your basket" }).getByText(/You can cancel free of charge until the farmer accepts, \d more times in 30 days/)).toBeVisible();
+  await press(pieter, /Order and pay R20\.00/);
+  await expect(pieter.getByRole("heading", { name: "PretendPay" })).toBeVisible();
+  await thandi.reload();
+  await expect(thandi.getByRole("button", { name: "Add Ruled rhubarb to basket" })).toBeDisabled();
+});
+
+test("staff see it when the jobs have stopped", async ({ page }) => {
+  const lerato = await as(page, /Lerato/);
+  await lerato.route("**/api/health/ready", (route) => route.fulfill({ status: 503, json: { database: true, jobs: false } }));
+  await press(lerato, "System");
+  await expect(lerato.getByText("The jobs have stopped: orders do not end, and no money is sent.")).toBeVisible();
+  await expect(lerato.getByText("The database answers.")).toBeVisible();
 });

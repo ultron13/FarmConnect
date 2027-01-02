@@ -47,6 +47,8 @@ export interface PartView {
     outcome: "refund_buyer" | "pay_seller" | null; decisionReason: string | null;
   } | null;
   history: { to: State; reason: string; at: string }[];
+  /** The bank took the payment back. Nobody hands anything over until it is settled. */
+  onHold: boolean;
   /** What the person asking may do now. The server checks again. */
   actions: Action[];
 }
@@ -63,13 +65,15 @@ export interface OrderView {
   parts: PartView[];
 }
 
-/** What a basket costs now. The page adds up no money itself. */
-/** Paid orders this buyer may still cancel before the farmer accepts. */
+/** Orders this buyer may still cancel before the farmer accepts, if they cost a payment fee. */
 export interface Cancels { left: number; most: number; days: number }
+/** What a basket costs now. The page adds up no money itself. */
 export interface Quote { totalCents: number; lines: { productId: string; totalCents: number }[]; cancels: Cancels }
 
 export interface PayoutView { id: string; orderNumber: string; amountCents: number; state: Transfer }
 export interface NoticeView { id: number; key: string; orderNumber: string; at: string }
+
+export interface Problems { items: Problem[]; total: number }
 
 export interface MoneyCheck {
   accounts: { account: string; cents: number }[];
@@ -77,18 +81,19 @@ export interface MoneyCheck {
   /** Each movement against the provider's own list. */
   lastCheck: {
     at: string; compared: number; underWay: number;
-    differences: { what: string; id: string; ours: number | null; theirs: number | null }[];
+    /** `orderId`: null when it belongs to no order that we know. */
+    differences: { what: string; id: string; orderId: string | null; ours: number | null; theirs: number | null }[];
   } | null;
 }
-export interface Entry { id: string; kind: string; orderNumber: string; at: string; lines: { account: string; cents: number }[] }
+export interface Entry { id: string; kind: string; orderNumber: string | null; at: string; lines: { account: string; cents: number }[] }
 
-export const PROBLEM_ACTIONS = ["try_again", "give_back", "settled_outside", "restored", "loss", "seen"] as const;
+export const PROBLEM_ACTIONS = ["try_again", "give_back", "settled_outside", "restored", "loss", "cancel_order", "explained", "compare", "seen"] as const;
 export type ProblemAction = (typeof PROBLEM_ACTIONS)[number];
 /** Something about money that waits for a person, with what that person can do. */
 export interface Problem {
   kind: string; id: string; orderNumber: string | null; cents: number | null; since: string; actions: readonly ProblemAction[];
 }
-export interface AuditView { id: number; kind: string; detail: string; at: string; by: string | null }
+export interface AuditView { id: number; kind: string; detail: string; at: string; /** A name. */ by: string | null }
 export interface Health { database: boolean; jobs: boolean }
 
 export interface PretendPayment { id: string; amountCents: number; state: "waiting" | "failed" | "paid" | "reversed" }

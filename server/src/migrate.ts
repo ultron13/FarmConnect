@@ -1,8 +1,9 @@
 import { readFileSync } from "node:fs";
 import pg from "pg";
 
-// Add the next beside them. Never edit one that somebody may have run.
-export const STEPS = ["001_first_journey", "002_enterprise_rules"];
+// Add the next beside them. Never edit one that somebody may have run, unless it
+// could not finish for them: then they have not run it.
+export const STEPS = ["001_first_journey", "002_enterprise_rules", "003_second_audit"];
 
 export interface Roles { owner: string; functions: string; app: string; worker: string }
 export interface Passwords { app: string; worker: string }
@@ -37,6 +38,9 @@ export async function migrate(adminUrl: string, roles: Roles, passwords: Passwor
     await client.query(`GRANT CREATE ON DATABASE ${quoted(database.name)} TO ${quoted(roles.owner)}`);
 
     await client.query("CREATE TABLE IF NOT EXISTS public.migrations (step text PRIMARY KEY, at timestamptz NOT NULL DEFAULT now())");
+    const { rows: done } = await client.query<{ step: string }>("SELECT step FROM public.migrations");
+    const unknown = done.map((row) => row.step).filter((step) => !STEPS.includes(step));
+    if (unknown.length) throw new Error(`This database was used by a newer version (${unknown.join(", ")}). Use that version.`);
     for (const step of steps) {
       await client.query("BEGIN");
       await client.query("LOCK TABLE public.migrations IN EXCLUSIVE MODE");

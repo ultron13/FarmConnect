@@ -8,10 +8,12 @@ export interface PaymentProvider {
   /** The same id again changes nothing. */
   createPayment(id: string, amountCents: number, currency: string): Promise<void>;
   askPayment(id: string): Promise<ProviderPayment | null>;
+  /** Nobody can pay it any more, unless they already have. Answers what it is now. */
+  closePayment(id: string): Promise<ProviderPayment | null>;
   /** The same key again changes nothing. */
   refund(key: string, amountCents: number): Promise<void>;
   payOut(key: string, amountCents: number): Promise<void>;
-  /** The provider's own list of every movement, to compare with ours. */
+  /** The provider's own list of every movement in rand, to compare with ours. */
   movements(): Promise<Movement[]>;
 }
 /** In cents, after the fee. Minus: it left our account there. */
@@ -75,6 +77,12 @@ export class PretendProvider implements PaymentProvider {
       : null;
   }
 
+  async closePayment(id: string): Promise<ProviderPayment | null> {
+    await this.ask((tx) => tx.rows(
+      "UPDATE pretend_provider.payments SET state = 'failed' WHERE id = $1 AND state = 'waiting'", [id]));
+    return this.askPayment(id);
+  }
+
   refund(key: string, amountCents: number): Promise<void> { return this.transfer("refund", key, amountCents); }
   payOut(key: string, amountCents: number): Promise<void> { return this.transfer("payout", key, amountCents); }
 
@@ -86,8 +94,8 @@ export class PretendProvider implements PaymentProvider {
 
   movements(): Promise<Movement[]> {
     return this.ask((tx) => tx.rows(
-      `SELECT id::text, 'payment' AS kind, amount_cents - fee_cents AS cents FROM pretend_provider.payments WHERE state IN ('paid', 'reversed')
-       UNION ALL SELECT id::text, 'reversal', -amount_cents FROM pretend_provider.payments WHERE state = 'reversed'
+      `SELECT id::text, 'payment' AS kind, amount_cents - fee_cents AS cents FROM pretend_provider.payments WHERE state IN ('paid', 'reversed') AND currency = 'ZAR'
+       UNION ALL SELECT id::text, 'reversal', -amount_cents FROM pretend_provider.payments WHERE state = 'reversed' AND currency = 'ZAR'
        UNION ALL SELECT request_key, kind, -amount_cents FROM pretend_provider.transfers`));
   }
 
@@ -106,7 +114,7 @@ export class PretendProvider implements PaymentProvider {
     const row = await this.ask<any>((tx) => tx.one(
       `UPDATE pretend_provider.payments p SET state = $2, amount_cents = x.cents,
          fee_cents = CASE WHEN $2 = 'failed' THEN 0 ELSE ceil(x.cents * 0.03)::bigint + 100 END
-       FROM (SELECT id, CASE WHEN $4 THEN amount_cents - 100 ELSE amount_cents END AS cents
+       FROM (SELECT id, CASE WHEN $4 THEN greatest(amount_cents - 100, 1) ELSE amount_cents END AS cents
              FROM pretend_provider.payments WHERE id = $1 AND state = $3 FOR UPDATE) x
        WHERE p.id = x.id RETURNING p.*`, [id, to, from, how === "pay_less"]));
     if (row && how !== "pay_not_told" && how !== "give_again") {

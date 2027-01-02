@@ -3,7 +3,7 @@ import { networkInterfaces } from "node:os";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import type { PartView } from "../shared/api.js";
 import { Worker } from "../server/src/worker.js";
-import { again, cart, crate, Market, newKey, only, order, paid, pay, type Caller } from "./helpers.js";
+import { again, cart, crate, Market, newKey, only, order, paid, pay, unclosed, type Caller } from "./helpers.js";
 
 // What goes wrong in real life, found by the audit of 1 January 2027. The
 // numbers are in .claude/skills/release-audit/findings.md.
@@ -19,9 +19,9 @@ beforeAll(async () => {
 afterAll(() => market?.close());
 afterEach(() => market.mustAddUp());
 
-const problems = async (kind: string) => (await staff.get("/api/problems")).body.filter((one: any) => one.kind === kind);
+const problems = async (kind: string) => (await staff.get("/api/problems")).body.items.filter((one: any) => one.kind === kind);
 const act = (id: string, action: string) => staff.post(`/api/problems/${id}`, { action, reason: "Looked into it" });
-const notices = async (who: Caller) => (await who.get("/api/notices")).body.map((one: any) => one.key);
+const notices = async (who: Caller) => (await who.get("/api/notices")).body.items.map((one: any) => one.key);
 const down = async (work: () => Promise<unknown>) => {
   market.running.provider.down = true;
   try { await work(); } finally { market.running.provider.down = false; }
@@ -67,7 +67,7 @@ describe("the database goes away (FC-034)", () => {
     delete (worker as Partial<Worker>).isWell;
     await market.look(`ALTER ROLE ${market.database.roles.app} NOLOGIN`);
     await cut();
-    expect((await market.stranger().get("/api/health/ready")).body).toMatchObject({ database: false });
+    expect(await market.stranger().get("/api/health/ready")).toMatchObject({ status: 503, body: { database: false } });
     expect((await market.stranger().get("/api/health/live")).status).toBe(200);
     await market.look(`ALTER ROLE ${market.database.roles.app} LOGIN`);
     expect((await market.stranger().get("/api/health/ready")).status).toBe(200);
@@ -136,7 +136,6 @@ describe("the provider took another amount (FC-035)", () => {
     expect((await act(paymentId, "give_back")).status).toBe(409);
     expect((await act(paymentId, "settled_outside")).status).toBe(204);
     expect(await market.look("SELECT 1 FROM ledger_entries WHERE event_key LIKE '%' || $1", [paymentId])).toEqual([]);
-    await market.look("DELETE FROM pretend_provider.payments WHERE id = $1", [paymentId]);
   });
 
   test("only staff may do any of it", async () => {
@@ -172,14 +171,14 @@ describe("paid in time (FC-036)", () => {
     await market.skip(2);
     expect((await again(thandi, made.id)).extraRefund).toBe("sent");
   });
-  test("a payment that nobody ever finishes is given up after a week", async () => {
+  test("a payment page that will not close is given up after a week", () => unclosed(market, async () => {
     const made = await order(thandi, [await crate(nomsa), 1]);
     await thandi.post(`/api/orders/${made.id}/pay`);
     await market.skip(24);
     expect((await again(thandi, made.id)).payment).toBe("waiting");
     await market.skip(6.1 * 24);
     expect((await again(thandi, made.id)).payment).toBe("failed");
-  });
+  }));
 });
 
 describe("both sides of a dispute (FC-043)", () => {
@@ -428,15 +427,15 @@ describe("our money against the provider's (FC-049)", () => {
 
   test("two mistakes that hide each other in the total are both named, and no farmer is paid meanwhile", async () => {
     const made = await completed();
-    const sent = (await market.look("SELECT id, amount_cents FROM payouts WHERE state = 'sent' LIMIT 1"))[0];
+    const sent = (await market.look("SELECT id, order_id, amount_cents FROM payouts WHERE state = 'sent' LIMIT 1"))[0];
     await market.look("UPDATE pretend_provider.transfers SET amount_cents = amount_cents - 500 WHERE request_key = $1", [sent.id]);
     const stray = randomUUID();
     await market.look("INSERT INTO pretend_provider.transfers (request_key, kind, amount_cents) VALUES ($1, 'refund', 500)", [stray]);
     const { lastCheck } = await check();
     expect(lastCheck.differences).toHaveLength(2);
     expect(lastCheck.differences).toEqual(expect.arrayContaining([
-      { what: "refund", id: stray, ours: null, theirs: -500 },
-      { what: "payout", id: sent.id, ours: -sent.amount_cents, theirs: -sent.amount_cents + 500 },
+      { what: "refund", id: stray, orderId: null, ours: null, theirs: -500 },
+      { what: "payout", id: sent.id, orderId: sent.order_id, ours: -sent.amount_cents, theirs: -sent.amount_cents + 500 },
     ]));
     await market.skip(24);
     expect(await payoutOf(made.number)).toBe("requested");
@@ -448,7 +447,7 @@ describe("our money against the provider's (FC-049)", () => {
 
   test("something the provider has lost is named too", async () => {
     const [row] = await market.look("DELETE FROM pretend_provider.transfers WHERE request_key = (SELECT min(request_key) FROM pretend_provider.transfers) RETURNING *");
-    expect((await check()).lastCheck.differences).toEqual([{ what: row.kind, id: row.request_key, ours: -row.amount_cents, theirs: null }]);
+    expect((await check()).lastCheck.differences).toEqual([{ what: row.kind, id: row.request_key, orderId: expect.any(String), ours: -row.amount_cents, theirs: null }]);
     await market.look("INSERT INTO pretend_provider.transfers VALUES ($1, $2, $3, $4)", [row.request_key, row.kind, row.amount_cents, row.created_at]);
     expect((await check()).lastCheck.differences).toEqual([]);
   });
