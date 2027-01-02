@@ -22,6 +22,7 @@ The database is PostgreSQL. Steps are in `server/migrations/`, listed in `server
 - A job or payment message has no signed-in person. It finds its record through one narrow function, then works as that record's owner. Never give it a role that sees everything.
 - With a pool of connections, set who is asking inside the transaction (`SET LOCAL`), or it leaks to the next person.
 - **Say who may make which change**, not only whose row it is. A buyer owns their payment, and must not be able to mark it as paid. Facts that only a job may state belong to its own role, `_worker`. It too works as the row's owner.
+- **Better still, leave nothing to say.** What always follows from a change is written by the database with it. Then no program can forget the refund, or make one up.
 - Test with the application's own filters removed.
 
 The functions that see past a policy belong to a role nobody signs in as. Each checks for itself who asks, and answers as little as it can.
@@ -32,7 +33,8 @@ Ledger, audit and stock-movement rows have no `UPDATE` and no `DELETE` for the a
 
 ## Migrations
 
-- Never edit one that has been on `main`. Add another.
+- Never edit one that somebody may have run. Add another. The exception is one that could not finish for them.
+- The lists go on from a time that JavaScript read, in milliseconds. Round what the database writes, or rows repeat.
 - Old code runs against the new schema during a deployment. Add first, fill in small batches, and remove in a later release.
 - Set a lock timeout, and build an index on a large table with `CONCURRENTLY`.
 - `FORCE` hides rows from the tables' owner as well. A step that corrects old rows does it as the administrator, and a test runs it on a database that has some.
@@ -43,5 +45,7 @@ Ledger, audit and stock-movement rows have no `UPDATE` and no `DELETE` for the a
 
 - A `CHECK` lets a row through when it comes out as `NULL`.
 - Two requests that each read the stock and then write both succeed. Change it in one conditional `UPDATE`, or lock the row.
+- Two requests that lock the same rows in another order wait for each other. Lock products by their id, everywhere.
+- A function in a policy runs for every row. For a sum over a large table, ask once in a function that sees past the policy.
 - Deleting a person must remove personal details and still leave the accounts whole. Keep identity apart from orders and ledger.
 - Keep a private seller's exact position in a separate table from the rounded one that search reads.

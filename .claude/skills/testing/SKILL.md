@@ -9,7 +9,7 @@ description: "Choose, write, run or debug FarmConnect tests: unit, database, API
 
 `tests/helpers.ts` opens a market with its own database. Nothing waits in it by itself: `market.work()` does the waiting work, and `market.skip(hours)` moves the clock. After each test, `mustAddUp` works out from the tables alone that money and stock add up. It must never use the application's own check, or a broken check would agree with itself.
 
-`tests/database.test.ts` asks the database directly, as each person and both roles. `tests/trouble.test.ts` has what went wrong in the audit.
+`tests/database.test.ts` asks the database directly, as each person and both roles. `tests/trouble.test.ts` and `tests/differences.test.ts` have what went wrong in the two audits.
 
 | Level | Is for |
 | --- | --- |
@@ -25,7 +25,7 @@ Behaviour changes and their tests go in the same commit.
 - Know the answer first: work out the cents by hand, and do not copy them from the output.
 - Wait for a condition, never for a fixed time. Give the code its clock, so that a deadline can be tested without waiting.
 - Create your own data with unique names. Use invented people, never real ones or copies of production.
-- After writing the tests, break the rule in the code and see one fail. We caught all forty of our own, and then an auditor chose fifty others and 44 survived. So let somebody else choose them too.
+- After writing the tests, break the rule in the code and see one fail. We caught all forty of our own, and then an auditor chose fifty others and 44 survived. A third list, of 34, still found 26 gaps. So let somebody else choose them too.
 - A test that nobody sees a table needs something in that table.
 - Coverage shows what was never run. It does not show that anything is right.
 

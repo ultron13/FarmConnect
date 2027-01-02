@@ -7,7 +7,7 @@ description: "Design or change anything in FarmConnect that moves or counts mone
 
 A farmer plans a season around what this says they are owed. It has to be right to the cent, and explainable.
 
-The code: `server/src/payments.ts`, and `server/src/provider.ts` for what lies outside. The database writes the ledger itself, in `server/migrations/002_enterprise_rules.up.sql`, which also says what each account means. No program may write it.
+The code: `server/src/payments.ts`, and `server/src/provider.ts` for what lies outside. The database writes the ledger, refunds and payouts itself, in `server/migrations/003_second_audit.up.sql`. `server/migrations/002_enterprise_rules.up.sql` says what each account means. No program may write them.
 
 ## What must stay true
 
@@ -35,7 +35,7 @@ Messages arrive late, twice, out of order, or never. So also ask about payments 
 - **We asked and got no answer:** it may have worked. Ask again with the same key before trying anew.
 - **Sold by weight:** the crate weighs less than ordered. Say beforehand how the difference is charged or returned, and never charge more than was agreed.
 - **The provider took another amount:** it pays for nothing and goes back whole, by staff or by itself after 48 hours. The buyer is told, and cannot pay that order again.
-- **The bank takes a payment back:** nothing more goes out for that order until staff say that it was restored, which the provider has to confirm, or that it is lost. A farmer who did the work is still paid, and the loss is in the ledger.
+- **The bank takes a payment back,** and it may do that more than once, or after staff gave it up: ask the provider just before each transfer, because the message may be late or lost. Nothing more goes out for that order until staff say that it was restored, which the provider has to confirm, or that it is lost. A farmer who did the work is still paid, and the loss is in the ledger.
 - **A transfer fails:** try it for ever with the same key, more and more slowly. Staff see it from the fifth time on, and can hurry it.
 - **Several sellers in one order:** each part is fulfilled, refunded and paid by itself, and delivery and discounts are shared by a written rule.
 - **Refund:** never more than was paid, in total, and it says who bears the commission and fee. In the mock FarmConnect bears the fee, which is why cancelling has a limit; see `order-lifecycle`. After a payout, the seller owes it: agree the rule with sellers beforehand.
@@ -48,4 +48,4 @@ Decide it for each line, from the product and the seller, not as one rate on the
 
 ## Every day
 
-Compare our ledger with the provider's settlement report: each payment, refund, fee and payout. Compare one by one: two mistakes can hide each other in a total. What is still on its way is not a difference. Explain every other one, and stop payouts while one is open. A report that did not run is an alert too.
+Compare our ledger with the provider's settlement report: each payment, refund, fee and payout. Compare one by one: two mistakes can hide each other in a total. What is still on its way is not a difference. Ask the provider about every other one first, because most are a lost message. What then remains stops the payouts that it concerns, or all of them if it belongs to no order of ours. **Whatever stops something has to be on somebody's list, with a way to end it.** When staff accept a difference, the ledger gets an entry. A report that did not run is an alert too.

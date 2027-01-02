@@ -111,6 +111,13 @@ describe("the provider took another amount (FC-035)", () => {
     // Hearing of it again changes nothing.
     await market.running.payments.askAbout((await market.look("SELECT buyer_id FROM payments WHERE id = $1", [id]))[0].buyer_id, id);
     expect((await again(thandi, made.id)).payment).toBe("held");
+    // Not even when the provider changes its mind about the amount.
+    await market.look("UPDATE pretend_provider.payments SET amount_cents = 8000 WHERE id = $1", [id]);
+    await market.running.payments.askAbout((await market.look("SELECT buyer_id FROM payments WHERE id = $1", [id]))[0].buyer_id, id);
+    expect(await again(thandi, made.id)).toMatchObject({ payment: "held", parts: [{ state: "awaiting_payment" }] });
+    await market.look("UPDATE pretend_provider.payments SET amount_cents = 7900 WHERE id = $1", [id]);
+    // It is in rand, so it cannot be put aside as settled elsewhere.
+    expect((await act(id, "settled_outside")).body).toEqual({ code: "not_possible_now" });
     expect((await act(id, "give_back")).status).toBe(204);
     await market.work();
     expect((await again(thandi, made.id)).extraRefund).toBe("sent");

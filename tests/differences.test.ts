@@ -138,6 +138,9 @@ describe("a difference with the payment company ends (FC-058)", () => {
   test("a movement of nobody holds up everybody, until staff explain it, and again if it changes", async () => {
     await market.look("INSERT INTO pretend_provider.transfers (request_key, kind, amount_cents) VALUES ('stray', 'payout', 500)");
     expect(await otherFarmerIsPaid()).toBe("requested");
+    for (const who of [PEOPLE.thandi.id, PEOPLE.sunrise.id, null]) {
+      expect(await market.running.db.as(who, (tx) => tx.rows("SELECT * FROM money_problems(0, now())"))).toEqual([]);
+    }
     const [problem] = await todo();
     expect(problem).toMatchObject({ kind: "difference_unknown", id: "payout:stray", cents: -500 });
     for (const id of ["payout:other", "refund:stray", "stray"]) expect((await act(id, "explained")).status).toBe(409);
@@ -206,11 +209,15 @@ describe("a difference with the payment company ends (FC-058)", () => {
 
   test("and not either when nobody told us: we ask just before", async () => {
     const done = await finished(pieter, nomsa);
+    await market.skip(12);
+    // Compared just now, so that the payout comes before the next comparison.
+    expect(await differences()).toEqual([]);
     await silently(async () => thandi.post(`/api/pretend-provider/payments/${await paymentOf(done)}`, { how: "take_back" }));
-    await differences();
-    const [{ n }] = await market.look("SELECT count(*)::int AS n FROM pretend_provider.transfers");
-    await market.skip(24);
-    expect([n, await market.look("SELECT 1 FROM pretend_provider.transfers")]).toEqual([0, []]);
+    await market.skip(12.1);
+    expect(only(await again(pieter, done.id)).state).toBe("completed");
+    expect(await market.look("SELECT 1 FROM pretend_provider.transfers")).toEqual([]);
+    expect(await market.look("SELECT tries FROM payouts")).toEqual([{ tries: 0 }]);
+    expect(await todo()).toMatchObject([{ kind: "payment_reversed" }]);
   });
 
   test("the day in the ledger is the day of the decision (FC-073)", async () => {

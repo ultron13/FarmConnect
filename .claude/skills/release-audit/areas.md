@@ -70,4 +70,6 @@ Do not claim a capacity you did not measure.
 - **A deadline that only tells somebody**, and ends nothing.
 - **A message marked as seen before its work is done.**
 - **A state that says "a person has to look"**, with nothing for that person to press.
+- **An alarm that stops something**, and that nobody can end.
+- **A test that tidies away the evidence** before it looks.
 - **A test that checks an empty table**, or checks the code with the code's own check.

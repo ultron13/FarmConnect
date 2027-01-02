@@ -96,9 +96,14 @@ data**. They are not decisions for real use.
   collection code proves the handover.
 - **Both sides of a dispute are heard.** The farmer may answer, and may still
   enter the code, which proves the handover.
-- **Cancelling is free until the farmer accepts,** 3 paid orders in 30 days.
+- **Cancelling is free until the farmer accepts,** 3 orders in 30 days. Cancelling
+  first and then paying counts too. A late farmer does not.
+- **Two unpaid orders at a time** for each buyer.
+- **The bank takes a payment back before the handover:** staff may cancel, and
+  the farmer is told to wait.
 - **It behaves like a system in real use**, although it is not one: it recovers
-  from a crash, loses no money problem, and is checked every day.
+  from a crash, compares its money every day, and shows staff what does not
+  agree. `docs/mock.md` says what it does not do.
 
 The hours, days and numbers are settings, and first guesses.
 

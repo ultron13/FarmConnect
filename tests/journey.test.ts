@@ -310,6 +310,14 @@ describe("collecting and disputes", () => {
   });
 });
 
+test("food that was kept ready until somebody complained is not sold again", async () => {
+  const { made, part, product } = await readyOrder();
+  await thandi.post(`/api/parts/${part.id}/report`, { reason: "Nobody was there" });
+  expect((await staff.post(`/api/disputes/${part.id}/decide`, { outcome: "refund_buyer", reason: "The farmer agrees" })).status).toBe(204);
+  expect(only(await again(thandi, made.id)).state).toBe("cancelled");
+  expect(await stockOf(product.id)).toMatchObject({ available: 9 });
+});
+
 describe("the provider does not answer", () => {
   test("a refund is tried again and again, staff can see it and hurry it, and it is sent once", async () => {
     const [first, second] = [await paid(market, thandi, [await crate(nomsa), 1]), await paid(market, thandi, [await crate(nomsa), 1])];

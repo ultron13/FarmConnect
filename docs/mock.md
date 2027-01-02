@@ -34,15 +34,16 @@ it. There is no setting to change that.
 
 | To see | Do |
 | --- | --- |
-| A late payment | Order, stay on the payment page, let 1 hour pass in another window, then pay |
+| An order that ends unpaid | Order, stay on the payment page, let 1 hour pass in another window, then try to pay. The page is closed |
 | A payment told twice, or never | Choose it on the payment page. "Never" takes about a minute |
 | A payment of another amount | Choose it there, and look at To do as staff |
-| A bank that takes a payment back | Pay, go back to that payment page, and choose it. Staff decide |
+| A bank that takes a payment back | Pay, and choose it on the same page. The farmer is told to wait, and staff decide |
 | The last crate | List one, and order it as both customers |
 | A farmer who does not answer | Pay, then let 1 day pass |
 | A no-show | Get it ready, let 1 day pass twice |
 | A dispute | Report a problem. Answer as the farmer, or enter the code. Decide as staff, or let 7 days pass |
 | Too many cancelled orders | Cancel three paid orders, and look at the fourth |
+| Too many unpaid orders | Order twice without paying, and then a third time |
 | A crash | End the `main.js` process, or restart the database. The demo goes on |
 
 ## What is real and what is pretend
@@ -54,13 +55,15 @@ it. There is no setting to change that.
 | The ledger, refunds and payouts. One that fails is tried for ever, and staff see it | Signing in: you choose a person | Checks on listings, beyond a few words such as milk |
 | Payment messages: signed, repeated, lost, for another amount, or taking money back | The clock, which you can push forward | Delivery, home pickup, couriers |
 | Both sides of a dispute | The pickup point and every person | Partial refunds, appeals, selling by weight |
-| A daily comparison with the payment company, which stops payouts when it differs | | Recalls, reviews, photos, other languages |
+| A daily comparison with the payment company. What differs is asked about, then waits for staff, with the payouts it concerns | | Recalls, reviews, photos, other languages |
 | A trail of what staff did and what was refused | | Different rights for different staff |
 | Health checks, one log line for each request, limits on requests | | Alerts that reach somebody, a place that collects the logs |
 | Backups that are proved by restoring them | | A schedule for backups, and a copy on another machine |
 
 One computer runs all of it, so when that computer stops, so does the mock. How
-many people it can serve was not measured. The commission of 10% is a guess.
+many people it can serve at once was not measured. With 200 000 finished orders
+the pages measured answered within a quarter of a second, on one test computer. One buyer
+can still keep food off sale by ordering again and again without paying. The commission of 10% is a guess.
 
 ## How it fits together
 
@@ -70,16 +73,17 @@ One NestJS application serves the pages and the API, with PostgreSQL behind it.
 | --- | --- |
 | `shared/api.ts` | What the server answers and the pages read |
 | `server/src/states.ts` | The only changes an order can make |
-| `server/src/parts.ts` | One change with its history, stock, money and notices |
+| `server/src/parts.ts` | One change of an order. The database does what belongs to it |
+| `server/src/settings.ts` | The rules that the database needs, saved at each start |
 | `server/src/payments.ts` | Money in, back and out, and the comparison |
 | `server/src/worker.ts` | Deadlines, lost messages, refunds and payouts |
 | `server/src/provider.ts` | The interface to a payment provider, and the pretend one |
-| `server/migrations/` | The tables, who may see and change which rows, and the ledger |
+| `server/migrations/` | The tables, who may see and change what, and all that follows from a change: history, messages, stock, refunds, payouts, ledger |
 | `client/src/words.ts` | Every sentence on the screen |
 
 The server signs in to the database as two users. One answers people, and the
 other does what nobody does by hand: it believes the payment company, ends what
-is late, and sends money. Neither can write the ledger.
+is late, and sends money. Neither can write the ledger, or a refund or payout.
 
 A real payment provider replaces one class in `server/src/provider.ts`. It also
 needs its own signature check, a contract, and the legal answers in `CLAUDE.md`.
@@ -91,7 +95,8 @@ and the jobs are being done, and 503 when not. Staff see the same on System.
 
 `npm run backup` writes to `backups/`, which is never committed, also while the
 demo runs. To put one back, stop the demo and run
-`npm run restore -- backups/NAME.dump`. It replaces everything, or nothing. Then
+`npm run restore -- backups/NAME.dump`. It replaces everything, or nothing. A
+backup from an older version is brought up to date at the next start. Then
 everybody signs in again.
 
 ## Test it

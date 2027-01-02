@@ -23,6 +23,8 @@ const app = (who: string | null, sql: string, values: unknown[] = []) => ask(mar
 const jobs = (who: string | null, sql: string, values: unknown[] = []) => ask(market.running.jobs, who, sql, values);
 const REFUSED = /row-level security|null value|permission denied|may not|not due|does not add up|without the code|only the jobs|violates|does not match|does not change/;
 /** Refused out loud, or changing nothing at all. */
+/** For a row that may not be added. Without an answer, `nothing` could not tell it from one that was. */
+const refused = (work: Promise<unknown[]>) => expect(work).rejects.toThrow(REFUSED);
 const nothing = async (work: Promise<unknown[]>) => {
   const rows = await work.catch((error: Error) => { expect(error.message).toMatch(REFUSED); return []; });
   expect(rows).toEqual([]);
@@ -120,10 +122,10 @@ describe("writing: each side only its own facts", () => {
     await nothing(app(T, "UPDATE order_parts SET deadline_at = now() + interval '9 years' WHERE id = $1 RETURNING 1", [part]));
     await nothing(app(T, "UPDATE order_parts SET state = 'accepted' WHERE id = $1 RETURNING 1", [only(made.paid).id]));
     await nothing(app(T, "UPDATE disputes SET outcome = 'refund_buyer', decided_by = $2, decision_reason = 'x', decided_at = now() WHERE part_id = $1 RETURNING 1", [disputed, L]));
-    await nothing(app(T, "INSERT INTO disputes (part_id, reason, outcome, decided_at, decided_by, decision_reason, created_at) VALUES ($1, 'r', 'refund_buyer', now(), $2, 'x', now()) RETURNING 1", [only(made.ready).id, L]));
-    await nothing(app(T, "INSERT INTO dispute_answers (part_id, seller_id, answer, created_at) VALUES ($1, $2, 'I admit it', now()) RETURNING 1", [disputed, N]));
-    await nothing(app(T, "INSERT INTO order_history (part_id, to_state, by_kind, reason, created_at) VALUES ($1, 'ready', 'seller', 'x', now())", [only(made.ready).id]));
-    await nothing(app(T, `INSERT INTO payments (id, order_id, buyer_id, amount_cents, currency, state, asked_at, created_at)
+    await refused(app(T, "INSERT INTO disputes (part_id, reason, outcome, decided_at, decided_by, decision_reason, created_at) VALUES ($1, 'r', 'refund_buyer', now(), $2, 'x', now()) RETURNING 1", [only(made.ready).id, L]));
+    await refused(app(T, "INSERT INTO dispute_answers (part_id, seller_id, answer, created_at) VALUES ($1, $2, 'I admit it', now()) RETURNING 1", [disputed, N]));
+    await refused(app(T, "INSERT INTO order_history (part_id, to_state, by_kind, reason, created_at) VALUES ($1, 'ready', 'seller', 'x', now())", [only(made.ready).id]));
+    await refused(app(T, `INSERT INTO payments (id, order_id, buyer_id, amount_cents, currency, state, asked_at, created_at)
       VALUES ($1, $2, $3, 1, 'ZAR', 'failed', now(), now())`, [randomUUID(), made.paid.id, T]));
   });
 
@@ -206,10 +208,10 @@ describe("writing: each side only its own facts", () => {
   });
 
   test("nobody writes in another's name, or to a stranger", async () => {
-    await nothing(app(P, `INSERT INTO orders (id, buyer_id, request_key, request_hash, pickup_point_id, total_cents, created_at)
+    await refused(app(P, `INSERT INTO orders (id, buyer_id, request_key, request_hash, pickup_point_id, total_cents, created_at)
       SELECT gen_random_uuid(), $1, 'k', 'h', id, 1, now() FROM pickup_points RETURNING 1`, [T]));
-    await nothing(app(P, "INSERT INTO notices (person_id, part_id, notice_key, created_at) VALUES ($1, $2, 'seller_ready.buyer', now())", [T, only(made.paid).id]));
-    await nothing(app(T, "INSERT INTO notices (person_id, part_id, notice_key, created_at) VALUES ($1, $2, 'Please send money', now())", [N, only(made.paid).id]));
+    await refused(app(P, "INSERT INTO notices (person_id, part_id, notice_key, created_at) VALUES ($1, $2, 'seller_ready.buyer', now())", [T, only(made.paid).id]));
+    await refused(app(T, "INSERT INTO notices (person_id, part_id, notice_key, created_at) VALUES ($1, $2, 'Please send money', now())", [N, only(made.paid).id]));
     await nothing(app(T, "UPDATE people SET role = 'staff' RETURNING 1"));
     for (const who of [P, Y]) {
       await nothing(app(who, "UPDATE order_parts SET state = 'cancelled', deadline_at = NULL WHERE id = $1 RETURNING 1", [only(made.paid).id]));
@@ -322,18 +324,18 @@ describe("what belongs to a change is done with it (FC-037)", () => {
   test("no false message, history, decision or alert, and nobody reads another's request", async () => {
     const part = only(made.paid).id;
     for (const [db, who] of [[app, T], [app, N], [app, L], [jobs, T]] as const) {
-      await nothing(db(who, "INSERT INTO notices (person_id, part_id, notice_key, created_at) VALUES ($1, $2, 'decided_for_seller.seller', now()) RETURNING 1", [N, part]));
-      await nothing(db(who, "INSERT INTO order_history (part_id, from_state, to_state, by_kind, reason, created_at) VALUES ($1, 'awaiting_payment', 'paid', 'system', 'payment_confirmed', now()) RETURNING 1", [part]));
+      await refused(db(who, "INSERT INTO notices (person_id, part_id, notice_key, created_at) VALUES ($1, $2, 'decided_for_seller.seller', now()) RETURNING 1", [N, part]));
+      await refused(db(who, "INSERT INTO order_history (part_id, from_state, to_state, by_kind, reason, created_at) VALUES ($1, 'awaiting_payment', 'paid', 'system', 'payment_confirmed', now()) RETURNING 1", [part]));
     }
     const event = (db: typeof app, who: string, kind: string, by: string) =>
-      nothing(db(who, "INSERT INTO audit_events (person_id, kind, detail, created_at) VALUES ($1, $2, 'x', now())", [by, kind]));
+      refused(db(who, "INSERT INTO audit_events (person_id, kind, detail, created_at) VALUES ($1, $2, 'x', now())", [by, kind]));
     for (const who of [T, N]) await event(app, who, "staff_loss", who);
     await event(app, T, "role_refused", P);
     await event(app, L, "message_for_unknown_payment", L);
     await event(jobs, T, "staff_loss", T);
     await market.look("INSERT INTO audit_events (kind, detail, created_at) VALUES ('message_for_unknown_payment', 'x', now())");
     const [alert] = await market.look("SELECT max(id) AS id FROM audit_events");
-    for (const who of [T, N]) await nothing(app(who, "INSERT INTO alerts_seen (event_id, person_id, note, created_at) VALUES ($1, $2, 'x', now()) RETURNING 1", [alert.id, who]));
+    for (const who of [T, N]) await refused(app(who, "INSERT INTO alerts_seen (event_id, person_id, note, created_at) VALUES ($1, $2, 'x', now()) RETURNING 1", [alert.id, who]));
     const product = await crate(nomsa);
     await nomsa.post(`/api/my/products/${product.id}/stock`, { version: 1, available: 3, reason: "x" }, { "idempotency-key": randomUUID() });
     expect((await app(N, "SELECT 1 FROM done_requests")).length).toBe(1);
@@ -341,14 +343,60 @@ describe("what belongs to a change is done with it (FC-037)", () => {
   });
 
   test("only staff settle a payment outside, and never one in rand", async () => {
+    for (const who of [T, N]) await nothing(app(who, "UPDATE payments SET reversal_at = now() RETURNING 1"));
     for (const who of [T, L]) {
       await nothing(app(who, "UPDATE payments SET state = 'failed', outside_at = now() WHERE order_id = $1 RETURNING 1", [made.paid.id]));
       await nothing(app(who, "UPDATE payments SET outside_at = now() WHERE id = $1 RETURNING 1", [paymentId]));
     }
   });
 
+  test("a refund or payout that is not due is refused, whoever writes it", async () => {
+    const [pay] = await market.look("SELECT id FROM payments WHERE order_id = $1", [made.paid.id]);
+    const refund = (part: string | null, cents: number, from = pay.id, order = made.paid.id) => market.look(
+      `INSERT INTO refunds (id, payment_id, order_id, buyer_id, part_id, amount_cents, state, next_try_at, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, 'requested', now(), now())`, [randomUUID(), from, order, T, part, cents]);
+    for (const [part, cents] of [[null, 8000], [only(made.paid).id, 8000], [only(made.cancelled).id, 8000]] as const) {
+      await expect(refund(part, cents)).rejects.toThrow(/not due/);
+    }
+    // Held, then given back whole. Once more would be more than came.
+    const [whole] = await market.look("SELECT payment_id AS id, order_id, part_id, amount_cents FROM refunds WHERE part_id IS NOT NULL LIMIT 1");
+    await expect(refund(whole.part_id, whole.amount_cents, whole.id, whole.order_id)).rejects.toThrow(/not due/);
+    const payout = (order: string, seller: string, cents: number) => market.look(
+      `INSERT INTO payouts (id, order_id, part_id, seller_id, amount_cents, state, next_try_at, created_at)
+       VALUES ($1, $2, $3, $4, $5, 'requested', now(), now())`, [randomUUID(), order, only(made.completed).id, seller, cents]);
+    for (const [order, seller, cents] of [[made.paid.id, N, 7200], [made.completed.id, Y, 7200], [made.completed.id, N, 8000]] as const) {
+      await expect(payout(order, seller, cents)).rejects.toThrow(/not due/);
+    }
+    // It is due, and it was paid already.
+    await expect(payout(made.completed.id, N, 7200)).rejects.toThrow(/payouts_part_id_key/);
+  });
+
+  test.each([["past its last day", "harvested_on = '2020-01-01', sell_until = '2020-01-02'"], ["taken off sale", "listed = false, harvested_on = '2020-01-01'"]])(
+    "food %s is not taken from the stock either", async (_, change) => {
+    const product = await crate(nomsa);
+    await market.look(`UPDATE products SET ${change} WHERE id = $1`, [product.id]);
+    const taken = market.running.db.as(T, async (tx) => {
+      const [orderId, partId, lineId] = [randomUUID(), randomUUID(), randomUUID()];
+      await tx.rows("INSERT INTO orders (id, buyer_id, request_key, request_hash, pickup_point_id, total_cents, created_at) SELECT $1, $2, $3, 'h', id, 8000, now() FROM pickup_points", [orderId, T, orderId]);
+      await tx.rows("INSERT INTO order_parts (id, order_id, buyer_id, seller_id, state, total_cents, commission_cents, created_at) VALUES ($1, $2, $3, $4, 'awaiting_payment', 8000, 800, now())", [partId, orderId, T, N]);
+      await tx.rows("INSERT INTO order_lines (id, part_id, buyer_id, seller_id, product_id, name, unit, price_cents, quantity, total_cents, vat_treatment, harvested_on, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, 8000, 1, 8000, 'seller_not_registered', '2020-01-01', now())",
+        [lineId, partId, T, N, product.id, product.name, product.unit]);
+      const row = await tx.one("SELECT take_stock($1) AS ok", [lineId]);
+      throw new Error(`took: ${row!.ok}`);
+    });
+    await expect(taken).rejects.toThrow("took: false");
+  });
+
   test("staff accept only a difference that was found", async () => {
     await expect(app(L, "INSERT INTO differences_explained (what, ref, cents, person_id, note, created_at) VALUES ('payout', 'x', 1, $1, 'x', now())", [L])).rejects.toThrow(/does not add up/);
+  });
+
+  test("two who wait for each other: the one that the database ends begins again, and not for ever", async () => {
+    const deadlock = Object.assign(new Error("deadlock detected"), { code: "40P01" });
+    let tries = 0;
+    expect(await market.running.db.as(T, async () => { if (++tries < 3) throw deadlock; return "done"; })).toBe("done");
+    await expect(market.running.db.as(T, async () => { tries++; throw deadlock; })).rejects.toThrow("deadlock");
+    expect(tries).toBe(7);
   });
 
   test("nobody waits for ever for a lock or an answer", async () => {

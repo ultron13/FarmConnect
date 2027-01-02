@@ -9,7 +9,7 @@ One checkout makes one order with a **part for each seller**. Each part lives it
 
 ## States of a part
 
-Agreed for the mock. The code is `server/src/states.ts`, the database has the same list in `part_moves` and refuses anything else, and `server/src/parts.ts` makes a change with its stock, money and notices. Change this table in the same commit.
+Agreed for the mock. The code is `server/src/states.ts`, and the database has the same list in `part_moves` and refuses anything else. A program changes only the state. The database then does all that belongs to it in the same moment: deadline, history, messages, code, stock, refund and payout (`part_was_moved` in `server/migrations/003_second_audit.up.sql`). Change this table in the same commit.
 
 | State | Goes on when | If that never happens |
 | --- | --- | --- |
@@ -30,7 +30,9 @@ Payment and refund are recorded beside the state, not as states. "Cancelled" doe
 - Each says that the other was missing: disputed.
 - A dispute nobody decides in 7 days: the buyer is refunded, unless there is proof of the handover.
 - **Both sides are heard.** The farmer answers once, and both can read it. The buyer's code still works after a report. It proves the handover, and staff still decide.
-- **Cancelling is free until the seller accepts**, for 3 paid orders in 30 days, because FarmConnect pays the provider's fee each time. The buyer reads this before paying. An unpaid order does not count, nor does one that the seller is late with.
+- **Cancelling is free until the seller accepts**, for 3 paid orders in 30 days, because FarmConnect pays the provider's fee each time. The buyer reads this before paying. What counts is the fee: also cancelling first and paying all the same. An unpaid order does not count, nor does one that the seller is late with.
+- **Two unpaid orders at a time** for each buyer, because each keeps food off the market. Somebody who orders one after another can still do that.
+- **The bank takes the payment back before the handover:** the seller is told to keep the food, and staff may cancel. The payment page closes when an order ends, so that nobody pays for nothing.
 
 **Cash** is not in the mock. If the owner allows it later, it has another beginning: Reserved, Accepted, Ready, then Fulfilled when both confirm the handover and the amount. Nothing waits for a provider, each step has a deadline, and it is for public pickup points only.
 

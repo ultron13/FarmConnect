@@ -18,7 +18,7 @@ Give each an honest status:
 Do not raise a severity to be noticed. If an area is sound, say so and how you know.
 
 ```
-### FC-058  <what goes wrong, in one sentence>
+### FC-074  <what goes wrong, in one sentence>
 Severity / Status / Effort (S under a day, M up to a week, L more)
 Where:     path:line, at the audited commit
 What happens:  the trigger, and what the person sees
